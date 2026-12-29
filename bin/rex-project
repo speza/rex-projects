@@ -1,0 +1,1488 @@
+#!/usr/bin/env bash
+# rex-projects-managed
+# rex-project — Provider-agnostic Rex Projects and multi-agent orchestration CLI.
+# Only wraps Rex-native orchestration primitives; agents edit PROJECT.md, MEMORY.md,
+# and TASKS.md and run git / gh directly using their normal tools.
+set -euo pipefail
+
+# Ensure Homebrew tools (jq, gh) and Rex CLI are on PATH even when invoked from Rex Server plugins
+export PATH="/opt/homebrew/bin:/usr/local/bin:${HOME}/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS:${HOME}/.local/bin:${PATH}"
+
+usage() {
+  cat <<'EOF'
+rex-project — Orchestrate Rex Projects and coding agents natively in Rex
+
+Usage:
+  rex-project                             Toggle the Projects floating overlay (Level 1: All Projects)
+  rex-project [--float|--tab|--split]     Open Level 1 (All Projects) as an overlay, tab, or split
+  rex-project hub [--float|--tab|--split] Alias for the above
+  rex-project open [DIR|NAME] [options]   Open or switch to a Rex Project session (1 repo = 1 session)
+  rex-project adopt [DIR] [options]       Adopt the current Rex session as a Rex Project (no restart)
+  rex-project ls [--json]                 List registered Rex Projects and live session status
+  rex-project add [DIR] [options]         Register a repository and create project Markdown files
+  rex-project remove <NAME|PATH>          Remove a project from projects.json (leaves files intact)
+
+  rex-project board [--split|--tab]       Open or focus Level 2 (Agents / Tasks / Docs) in this session
+  rex-project agents [--json]             Show the current session's root -> child agent tree + PR/CI
+  rex-project spawn [options] [-- EXTRA...] Spawn a child agent and register it on the board
+  rex-project status <id|role> [--lines N]  Inspect an agent's status, PR, report, and screen tail
+  rex-project capture <id|role> [--lines N] Print an agent's recent terminal output
+  rex-project send <id|role> <message...>   Send a reply or follow-up prompt to an agent
+  rex-project report [options]              Report structured status from a child agent
+  rex-project wait [id...] [options]        Block until child agent(s) finish, block, or fail
+  rex-project close <id|role> [--remove-worktree] [--force]
+                                            Close an agent pane (refuses dirty worktree without --force)
+  rex-project prune                         Remove finished/closed entries from the board
+
+Open / Add / Adopt options:
+  --agent NAME        Root agent preset: claude, codex, copilot, crush, gemini, opencode,
+                      pi, vibe, agy, shell (default: claude; adopt auto-detects if possible)
+  --name LABEL        Explicit project / Rex session label
+  --worktree          (open, add) Isolate this project in its own git worktree + branch
+  --branch NAME       (open, add) Explicit branch name for project worktree (implies --worktree)
+  --no-worktree       (open, add) Share the main checkout even if another project uses this repo
+  --keep-name         (adopt) Keep the current Rex session's existing label
+  --session ID        (adopt) Target Rex session ID (default: current session)
+  --block ID          (adopt) Root pane block ID to label and split beside (default: $REX_BLOCK)
+  --no-board          (adopt) Do not open a Level 2 Projects board split
+  --no-switch         (open) Do not switch connected Rex app client to the session
+  --json              (open, adopt, ls) Output JSON
+
+Spawn options:
+  --agent NAME        Preset: claude, codex, copilot, crush, gemini, opencode, pi, vibe, agy, shell
+                      (default: claude)
+  --role NAME         Short role label (e.g. reviewer, api-worker, test-runner)
+  --cwd DIR           Working directory (default: current directory)
+  --prompt TEXT       Initial task prompt
+  --prompt-file FILE  Read initial task prompt from FILE (max 256 KB)
+  --worktree          Create an isolated git worktree + branch for this child
+  --branch NAME       Explicit branch name (implies --worktree)
+  --host HOST         Run child on a remote Rex host (label or ID from Rex hosts)
+  --notify            Auto-push completion/blocked updates to parent pane when idle (default: on)
+  --no-notify         Disable automatic parent wakeup notifications
+  --tab               Open child in its own new tab named after --role (default)
+  --agents-tab        Tile child into a shared "Agents" tab
+  --split             Open child split beside the board
+  --focus             Focus the new child pane on creation
+  --parent ID         Override parent block ID (default: $REX_BLOCK)
+  --board ID          Override Projects block ID
+
+Report options (for child agents):
+  --status STATE      working | blocked | done | failed (required)
+  --summary TEXT      Short summary of result or blocker (required)
+  --artifacts TEXT    Optional paths, branch names, or PR URLs
+  --block ID          Child block ID (default: $REX_BLOCK)
+  --notify            Push notification into parent pane when parent is idle
+  --board ID          Override Projects block ID
+
+Wait options:
+  --any               Return as soon as ANY watched child becomes done, blocked, failed, or closed
+  --timeout SECS      Max seconds to wait before timing out (1..86400, default: 600)
+  --board ID          Override Projects block ID
+EOF
+}
+
+die() {
+  printf 'rex-project: %s\n' "$*" >&2
+  exit 1
+}
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+need_arg() {
+  local opt="$1" count="$2"
+  [ "$count" -ge 2 ] || die "option $opt requires a value"
+}
+
+validate_int() {
+  local opt="$1" val="$2" min="$3" max="$4"
+  case "$val" in
+    ''|*[!0-9]*) die "$opt must be an integer between $min and $max (got: $val)" ;;
+  esac
+  if [ "$val" -lt "$min" ] || [ "$val" -gt "$max" ]; then
+    die "$opt must be between $min and $max (got: $val)"
+  fi
+}
+
+validate_agent() {
+  case "$1" in
+    claude|codex|copilot|crush|gemini|opencode|pi|vibe|agy|shell) return 0 ;;
+    *) die "unknown agent preset: $1 (supported: claude, codex, copilot, crush, gemini, opencode, pi, vibe, agy, shell)" ;;
+  esac
+}
+
+validate_project_name() {
+  local n="$1"
+  [ -n "$n" ] || die "project name cannot be empty"
+  case "$n" in
+    .|..|-*|*/*|*\\*) die "invalid project name: $n (cannot start with '-', contain '/', '\\', or be '.'/'..')" ;;
+  esac
+  if printf '%s' "$n" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    die "invalid project name: control characters are not allowed"
+  fi
+}
+
+expand_home_path() {
+  case "$1" in
+    "~")   printf '%s' "$HOME" ;;
+    "~/"*) printf '%s/%s' "$HOME" "${1#\~/}" ;;
+    *)     printf '%s' "$1" ;;
+  esac
+}
+
+need_cmd jq
+
+need_rex() {
+  need_cmd rex
+}
+
+BOARD_OVERRIDE=""
+REX_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/rex"
+PROJECTS_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/rex-projects"
+REGISTRY_PATH="${REX_CONFIG_DIR}/projects.json"
+USER_CONFIG_PATH="${REX_CONFIG_DIR}/rex-projects.json"
+
+get_default_agent() {
+  if [ -n "${REX_PROJECT_DEFAULT_AGENT:-}" ]; then
+    printf '%s' "$REX_PROJECT_DEFAULT_AGENT"
+    return 0
+  fi
+  if [ -f "$USER_CONFIG_PATH" ]; then
+    local cfg_agent
+    cfg_agent=$(jq -r '.default_agent // empty' "$USER_CONFIG_PATH" 2>/dev/null || true)
+    if [ -n "$cfg_agent" ]; then
+      printf '%s' "$cfg_agent"
+      return 0
+    fi
+  fi
+  printf 'claude'
+}
+
+get_default_placement() {
+  if [ -f "$USER_CONFIG_PATH" ]; then
+    local cfg_p
+    cfg_p=$(jq -r '.default_placement // empty' "$USER_CONFIG_PATH" 2>/dev/null || true)
+    case "$cfg_p" in
+      tab|agents_tab|split) printf '%s' "$cfg_p"; return 0 ;;
+    esac
+  fi
+  printf 'tab'
+}
+
+get_default_agent_args_json() {
+  local agent="$1"
+  if [ -f "$USER_CONFIG_PATH" ]; then
+    jq -c --arg a "$agent" '
+      if (.agent_args | type) == "object" and (.agent_args[$a] | type) == "array" then
+        [.agent_args[$a][] | select(type == "string")]
+      else [] end
+    ' "$USER_CONFIG_PATH" 2>/dev/null || printf '[]'
+    return 0
+  fi
+  printf '[]'
+}
+
+resolve_project_root() {
+  local dir="${1:-${REX_PROJECT_ROOT:-$PWD}}"
+  local gdir
+  if gdir=$(git -C "$dir" rev-parse --git-common-dir 2>/dev/null); then
+    case "$gdir" in
+      /*) ;;
+      *)  gdir="$(cd -- "$dir" && pwd -P)/$gdir" ;;
+    esac
+    gdir=$(cd -- "$gdir" && pwd -P)
+    if [ "$(basename "$gdir")" = ".git" ]; then
+      dirname "$gdir"
+      return 0
+    fi
+  fi
+  local git_root
+  if git_root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null); then
+    printf '%s' "$git_root"
+  else
+    (cd -- "$dir" && pwd -P)
+  fi
+}
+
+validate_branch_name() {
+  local root="$1" br="$2"
+  [ -n "$br" ] || die "branch name cannot be empty"
+  case "$br" in
+    -*) die "invalid branch name: $br (cannot start with '-')" ;;
+  esac
+  git -C "$root" check-ref-format --branch "$br" >/dev/null 2>&1 || die "invalid git branch name: $br"
+}
+
+ensure_project_worktree() {
+  local root="$1" proj_name="$2" req_branch="$3"
+  git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "--worktree requires a git repository: $root"
+  ensure_git_exclude_local "$root" ".rex-worktrees/"
+  local slug
+  slug=$(printf '%s' "$proj_name" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^-+//; s/-+$//')
+  [ -n "$slug" ] || slug="project"
+  local wt_dir="$root/.rex-worktrees/project-${slug}"
+  local branch="${req_branch:-rex/${slug}}"
+  validate_branch_name "$root" "$branch"
+
+  if [ -d "$wt_dir" ]; then
+    local cur_br
+    cur_br=$(git -C "$wt_dir" branch --show-current 2>/dev/null || printf '%s' "$branch")
+    printf '%s\t%s' "$wt_dir" "$cur_br"
+    return 0
+  fi
+
+  mkdir -p "$root/.rex-worktrees"
+  if git -C "$root" show-ref --verify --quiet "refs/heads/$branch"; then
+    git -C "$root" worktree add -- "$wt_dir" "$branch" >/dev/null
+  else
+    git -C "$root" worktree add -b "$branch" -- "$wt_dir" >/dev/null
+  fi
+  printf '%s\t%s' "$wt_dir" "$branch"
+}
+
+ensure_git_exclude_local() {
+  local root="$1" pattern="$2"
+  local gdir
+  gdir=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null) || return 0
+  case "$gdir" in
+    /*) ;;
+    *)  gdir="$root/$gdir" ;;
+  esac
+  local ex="$gdir/info/exclude"
+  mkdir -p "$(dirname "$ex")"
+  if [ -f "$ex" ] && grep -Fxq -- "$pattern" "$ex" 2>/dev/null; then
+    return 0
+  fi
+  if [ -s "$ex" ] && [ "$(tail -c 1 "$ex" | wc -l | tr -d ' ')" -eq 0 ]; then
+    printf '\n' >> "$ex"
+  fi
+  printf '%s\n' "$pattern" >> "$ex"
+}
+
+init_project_files() {
+  local proj_name="$1"
+  local pdir="${PROJECTS_DATA_DIR}/${proj_name}"
+  mkdir -p "$pdir"
+
+  if [ ! -f "$pdir/PROJECT.md" ]; then
+    cat > "$pdir/PROJECT.md" <<EOF
+# $proj_name
+
+## Goal
+<!-- Current project goal or milestone -->
+
+## Architecture and conventions
+<!-- Key paths, patterns, or constraints every agent should respect (link AGENTS.md/CLAUDE.md instead of duplicating) -->
+
+## Verification
+<!-- Exact build, test, and lint commands to run before reporting done -->
+EOF
+  fi
+
+  if [ ! -f "$pdir/MEMORY.md" ]; then
+    cat > "$pdir/MEMORY.md" <<EOF
+# Project Memory ($proj_name)
+
+Curated, reusable discoveries for this project. Keep entries concise, grouped by topic, and update or prune stale facts rather than blindly appending.
+
+EOF
+  fi
+
+  if [ ! -f "$pdir/TASKS.md" ]; then
+    cat > "$pdir/TASKS.md" <<EOF
+# Tasks ($proj_name)
+
+Loosely structured task board. Agents and humans edit this directly with normal file tools.
+
+## Todo
+- [ ]
+
+## In Progress
+
+## Review
+
+## Done
+EOF
+  fi
+}
+
+ensure_registry() {
+  mkdir -p "$(dirname "$REGISTRY_PATH")"
+  [ -f "$REGISTRY_PATH" ] || printf '[]\n' > "$REGISTRY_PATH"
+}
+
+REGISTRY_LOCK_HELD="false"
+REGISTRY_TMP_FILE=""
+
+cleanup_registry_lock() {
+  if [ -n "${REGISTRY_TMP_FILE:-}" ]; then
+    rm -f "$REGISTRY_TMP_FILE" 2>/dev/null || true
+    REGISTRY_TMP_FILE=""
+  fi
+  if [ "${REGISTRY_LOCK_HELD:-false}" = "true" ]; then
+    rmdir "${REGISTRY_PATH}.lock" 2>/dev/null || true
+    REGISTRY_LOCK_HELD="false"
+  fi
+}
+
+acquire_registry_lock() {
+  local lockdir="${REGISTRY_PATH}.lock"
+  local attempts=0
+  mkdir -p "$(dirname "$REGISTRY_PATH")"
+  while ! mkdir "$lockdir" 2>/dev/null; do
+    attempts=$((attempts + 1))
+    if [ "$attempts" -ge 50 ]; then
+      die "timed out waiting for lock on $REGISTRY_PATH"
+    fi
+    sleep 0.1
+  done
+  REGISTRY_LOCK_HELD="true"
+  trap 'cleanup_registry_lock' EXIT
+}
+
+release_registry_lock() {
+  cleanup_registry_lock
+  trap - EXIT
+}
+
+upsert_project_registry() {
+  local req_name="$1" explicit_name="$2" path="$3" agent="$4" opened_ts="$5" worktree="${6:-}" branch="${7:-}"
+  acquire_registry_lock
+  ensure_registry
+
+  jq -e 'if type == "array" or . == {} then true else false end' "$REGISTRY_PATH" >/dev/null 2>&1 \
+    || die "$REGISTRY_PATH is not a valid JSON array; fix it manually"
+
+  local final_name="$req_name"
+  local colliding_path
+  colliding_path=$(jq -r --arg name "$final_name" --arg path "$path" '
+    (if type == "array" then . else [] end)
+    | [.[] | select(.name == $name and .path != $path)][0].path // empty
+  ' "$REGISTRY_PATH")
+
+  if [ -n "$colliding_path" ]; then
+    if [ "$explicit_name" = "true" ]; then
+      die "project name '$final_name' is already used by $colliding_path"
+    fi
+    local parent_base
+    parent_base=$(basename "$(dirname "$path")")
+    final_name="${parent_base}-${req_name}"
+    local suffix=2
+    while [ -n "$(jq -r --arg name "$final_name" --arg path "$path" '
+      (if type == "array" then . else [] end)
+      | [.[] | select(.name == $name and .path != $path)][0].path // empty
+    ' "$REGISTRY_PATH")" ]; do
+      final_name="${parent_base}-${req_name}-${suffix}"
+      suffix=$((suffix + 1))
+    done
+  fi
+
+  REGISTRY_TMP_FILE=$(mktemp "${REGISTRY_PATH}.tmp.XXXXXX")
+  jq \
+    --arg name "$final_name" \
+    --arg path "$path" \
+    --arg agent "$agent" \
+    --arg wt "$worktree" \
+    --arg br "$branch" \
+    --argjson ts "$opened_ts" \
+    '
+    (if type == "array" then . else [] end) |
+    if any(.[]; .name == $name) then
+      map(if .name == $name then
+        del(.session_label) |
+        .name = $name | .path = $path |
+        (if $agent != "" then .agent = $agent else . end) |
+        (if $wt != "" then .worktree = $wt else . end) |
+        (if $br != "" then .branch = $br else . end) |
+        (if $ts > 0 then .last_opened = $ts else . end)
+      else . end)
+    else
+      . + [(
+        {name: $name, path: $path, agent: (if $agent != "" then $agent else "claude" end), last_opened: $ts}
+        + (if $wt != "" then {worktree: $wt} else {} end)
+        + (if $br != "" then {branch: $br} else {} end)
+      )]
+    end
+    ' "$REGISTRY_PATH" > "$REGISTRY_TMP_FILE"
+  mv "$REGISTRY_TMP_FILE" "$REGISTRY_PATH"
+  REGISTRY_TMP_FILE=""
+  release_registry_lock
+  printf '%s' "$final_name"
+}
+
+remove_project_registry() {
+  local target="$1"
+  acquire_registry_lock
+  ensure_registry
+  jq -e 'if type == "array" or . == {} then true else false end' "$REGISTRY_PATH" >/dev/null 2>&1 \
+    || die "$REGISTRY_PATH is not a valid JSON array; fix it manually"
+  REGISTRY_TMP_FILE=$(mktemp "${REGISTRY_PATH}.tmp.XXXXXX")
+  jq --arg t "$target" '
+    (if type == "array" then . else [] end) |
+    if any(.[]; .name == $t) then
+      map(select(.name != $t))
+    else
+      map(select(.path != $t))
+    end
+  ' "$REGISTRY_PATH" > "$REGISTRY_TMP_FILE"
+  mv "$REGISTRY_TMP_FILE" "$REGISTRY_PATH"
+  REGISTRY_TMP_FILE=""
+  release_registry_lock
+}
+
+build_root_cmd_json() {
+  local agent="$1" prompt="$2"
+  validate_agent "$agent"
+  local extra_json
+  extra_json=$(get_default_agent_args_json "$agent")
+  case "$agent" in
+    claude|codex|vibe)
+      jq -n --arg a "$agent" --arg p "$prompt" --argjson ex "$extra_json" \
+        '[$a] + $ex + (if $p != "" then [$p] else [] end)' ;;
+    agy|gemini|copilot)
+      jq -n --arg a "$agent" --arg p "$prompt" --argjson ex "$extra_json" \
+        '[$a] + $ex + (if $p != "" then ["-i", $p] else [] end)' ;;
+    opencode)
+      jq -n --arg p "$prompt" --argjson ex "$extra_json" \
+        '["opencode"] + $ex + (if $p != "" then ["--prompt", $p] else [] end)' ;;
+    pi)
+      jq -n --arg p "$prompt" --argjson ex "$extra_json" \
+        '["pi"] + $ex + (if $p != "" then ["--", $p] else [] end)' ;;
+    crush)
+      jq -n --argjson ex "$extra_json" '["crush"] + $ex' ;;
+    shell)
+      jq -n 'null' ;;
+  esac
+}
+
+switch_client_to_session() {
+  local sid="$1"
+  need_rex
+  local cid
+  cid=$(rex client ls --json 2>/dev/null | jq -r '[.clients[] | select(.info.kind == "app" and .connection_state == "connected")][0].client_id // empty')
+  [ -n "$cid" ] || return 0
+  local payload
+  payload=$(jq -n --arg cid "$cid" --arg sid "$sid" '{client_id: $cid, action: "session.select", args: {session_id: $sid}, origin: "cli"}')
+  rex api call client.perform "$payload" >/dev/null 2>&1 || true
+}
+
+find_board() {
+  need_rex
+  if [ -n "$BOARD_OVERRIDE" ]; then
+    printf '%s' "$BOARD_OVERRIDE"
+    return 0
+  fi
+  if [ -n "${REX_PROJECTS_BOARD:-}" ]; then
+    if rex block inspect "$REX_PROJECTS_BOARD" --json >/dev/null 2>&1; then
+      printf '%s' "$REX_PROJECTS_BOARD"
+      return 0
+    fi
+  fi
+  local existing
+  # Prefer a project-scoped board pane over a Projects tab or overlay if both exist
+  existing=$(rex block ls --json 2>/dev/null | jq -r '
+    ([.blocks[] | select(.flavor == "custom.projects.board" and .label != "Projects" and .label != "Projects Overlay")][0].block_id)
+    // ([.blocks[] | select(.flavor == "custom.projects.board")][0].block_id)
+    // empty
+  ')
+  if [ -n "$existing" ]; then
+    printf '%s' "$existing"
+    return 0
+  fi
+  return 1
+}
+
+ensure_board() {
+  local bid
+  if bid=$(find_board); then
+    printf '%s' "$bid"
+    return 0
+  fi
+  local root opts_json created
+  root=$(resolve_project_root "$PWD")
+  opts_json=$(jq -n --arg root "$root" '{view: "project", project_root: $root}')
+  if [ -n "${REX_BLOCK:-}" ]; then
+    created=$(rex block new -b "$REX_BLOCK" --split=right --ratio 38 --label agents --focus=false --options "$opts_json" --json custom.projects.board)
+  else
+    local sid payload
+    sid=$(rex whoami --json | jq -er '.session_id')
+    payload=$(jq -n --arg root "$root" '{window_label:"Agents",focus:false,layout:{block:{flavor:"custom.projects.board",label:"agents",options:{view:"project",project_root:$root}}}}')
+    created=$(rex api call -s "$sid" session.new_window "$payload")
+  fi
+  bid=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+  printf '%s' "$bid"
+}
+
+cmd_hub() {
+  local placement="float"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --float) placement="float"; shift ;;
+      --split) placement="split"; shift ;;
+      --tab)   placement="tab"; shift ;;
+      *)       die "unknown hub option: $1" ;;
+    esac
+  done
+  need_rex
+
+  if [ "$placement" = "float" ]; then
+    local sid view_json existing_layer
+    sid=$(rex whoami --json | jq -er '.session_id')
+    view_json=$(rex api call session.view "$(jq -n --arg sid "$sid" '{session_id: $sid}')" 2>/dev/null || printf '{}')
+    existing_layer=$(printf '%s' "$view_json" | jq -r '
+      [.windows[]?.layers[]? | select(.kind != "tiled" and .layer_id != null)
+        | select(any(.blocks[]?; .flavor == "custom.projects.board"))][0].layer_id // empty
+    ')
+    if [ -n "$existing_layer" ]; then
+      rex api call session.close_layer "$(jq -n --arg sid "$sid" --arg lid "$existing_layer" '{session_id: $sid, layer_id: $lid}')" >/dev/null
+      return 0
+    fi
+    local payload created bid
+    payload=$(jq -n --arg sid "$sid" '{
+      session_id: $sid,
+      bounds: [0.06, 0.06, 0.88, 0.88],
+      focus: true,
+      layout: {
+        block: {
+          flavor: "custom.projects.board",
+          label: "Projects Overlay",
+          options: { view: "all", floating: true }
+        }
+      }
+    }')
+    created=$(rex api call session.new_layer "$payload")
+    bid=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+    printf '%s\n' "$bid"
+    return 0
+  fi
+
+  local existing
+  existing=$(rex block ls --json 2>/dev/null | jq -r '[.blocks[] | select(.flavor == "custom.projects.board" and .label == "Projects")][0].block_id // empty')
+  if [ -n "$existing" ]; then
+    rex block call -b "$existing" set_view '{"view":"all"}' >/dev/null 2>&1 || true
+    rex focus "$existing" >/dev/null 2>&1 || true
+    printf '%s\n' "$existing"
+    return 0
+  fi
+  local created bid
+  if [ "$placement" = "split" ] && [ -n "${REX_BLOCK:-}" ]; then
+    created=$(rex block new -b "$REX_BLOCK" --split=right --ratio 48 --label Projects --focus=true --options '{"view":"all"}' --json custom.projects.board)
+  else
+    local sid
+    sid=$(rex whoami --json | jq -er '.session_id')
+    created=$(rex api call -s "$sid" session.new_window '{"window_label":"Projects","focus":true,"layout":{"block":{"flavor":"custom.projects.board","label":"Projects","options":{"view":"all"}}}}')
+  fi
+  bid=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+  printf '%s\n' "$bid"
+}
+
+repo_has_other_main_checkout_project() {
+  local root="$1" proj_name="$2"
+  ensure_registry
+  local found
+  found=$(jq -r --arg p "$root" --arg n "$proj_name" '
+    (if type == "array" then . else [] end)
+    | any(.[]; .path == $p and .name != $n and ((.worktree // "") == ""))
+  ' "$REGISTRY_PATH" 2>/dev/null || printf 'false')
+  [ "$found" = "true" ]
+}
+
+cmd_add() {
+  local dir="$PWD" agent="" name="" explicit_name="false"
+  local want_worktree="auto" branch=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --agent)       need_arg "$1" "$#"; agent="$2"; shift 2 ;;
+      --name)        need_arg "$1" "$#"; name="$2"; explicit_name="true"; shift 2 ;;
+      --worktree)    want_worktree="true"; shift ;;
+      --branch)      need_arg "$1" "$#"; branch="$2"; want_worktree="true"; shift 2 ;;
+      --no-worktree) want_worktree="false"; shift ;;
+      --)            shift; [ $# -gt 0 ] && { dir="$1"; shift; }; break ;;
+      -*)            die "unknown add option: $1" ;;
+      *)             dir="$1"; shift ;;
+    esac
+  done
+  [ -n "$agent" ] || agent=$(get_default_agent)
+  validate_agent "$agent"
+  dir=$(expand_home_path "$dir")
+  [ -d "$dir" ] || die "directory not found: $dir"
+  local root
+  root=$(cd -- "$dir" && resolve_project_root "$PWD")
+  [ -n "$name" ] || name=$(basename "$root")
+  validate_project_name "$name"
+
+  local wt_path="" wt_branch=""
+  if [ "$want_worktree" = "auto" ] && git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if repo_has_other_main_checkout_project "$root" "$name"; then
+      want_worktree="true"
+    fi
+  fi
+  if [ "$want_worktree" = "true" ]; then
+    local wt_info
+    wt_info=$(ensure_project_worktree "$root" "$name" "$branch")
+    wt_path=$(printf '%s' "$wt_info" | cut -f1)
+    wt_branch=$(printf '%s' "$wt_info" | cut -f2)
+  fi
+
+  local saved_name
+  saved_name=$(upsert_project_registry "$name" "$explicit_name" "$root" "$agent" 0 "$wt_path" "$wt_branch")
+  init_project_files "$saved_name"
+  if [ -n "$wt_path" ]; then
+    printf 'Registered project %s (%s, worktree=%s, branch=%s, root=%s)\n' "$saved_name" "$root" "$wt_path" "$wt_branch" "$agent"
+  else
+    printf 'Registered project %s (%s, root=%s)\n' "$saved_name" "$root" "$agent"
+  fi
+}
+
+cmd_remove() {
+  local target="${1:-}"
+  [ -n "$target" ] || die "remove requires <name|path>"
+  target=$(expand_home_path "$target")
+  remove_project_registry "$target"
+  printf 'Removed %s from %s\n' "$target" "$REGISTRY_PATH"
+}
+
+cmd_ls() {
+  local as_json="false"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) as_json="true"; shift ;;
+      *)      die "unknown ls option: $1" ;;
+    esac
+  done
+  ensure_registry
+  if [ "$as_json" = "true" ]; then
+    jq '(if type == "array" then . else [] end)' "$REGISTRY_PATH"
+    return 0
+  fi
+  local sessions_json="[]"
+  if command -v rex >/dev/null 2>&1; then
+    sessions_json=$(rex session ls --json 2>/dev/null | jq '.sessions // .' 2>/dev/null || printf '[]')
+  fi
+  jq -r --argjson sessions "$sessions_json" '
+    (if type == "array" then . else [] end) |
+    if length == 0 then
+      "No Rex Projects registered. Run: rex-project open [DIR]"
+    else
+      (["STATUS", "NAME", "AGENT", "PATH"] | @tsv),
+      (.[] | . as $p |
+        (($sessions | map(select(.label == ($p.session_label // $p.name))) | length) > 0) as $active |
+        [
+          (if $active then "active" else "stopped" end),
+          $p.name,
+          ($p.agent // "claude"),
+          $p.path
+        ] | @tsv)
+    end
+  ' "$REGISTRY_PATH" | column -t -s $'\t'
+}
+
+cmd_open() {
+  local dir="$PWD" agent="" name="" explicit_name="false" no_switch="false" as_json="false"
+  local want_worktree="auto" branch=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --agent)       need_arg "$1" "$#"; agent="$2"; shift 2 ;;
+      --name)        need_arg "$1" "$#"; name="$2"; explicit_name="true"; shift 2 ;;
+      --worktree)    want_worktree="true"; shift ;;
+      --branch)      need_arg "$1" "$#"; branch="$2"; want_worktree="true"; shift 2 ;;
+      --no-worktree) want_worktree="false"; shift ;;
+      --no-switch)   no_switch="true"; shift ;;
+      --json)        as_json="true"; shift ;;
+      --)            shift; [ $# -gt 0 ] && { dir="$1"; shift; }; break ;;
+      -*)            die "unknown open option: $1" ;;
+      *)             dir="$1"; shift ;;
+    esac
+  done
+  if [ -n "$agent" ]; then
+    validate_agent "$agent"
+  fi
+  need_rex
+  ensure_registry
+
+  local existing_wt="" existing_br=""
+  dir=$(expand_home_path "$dir")
+  if [ ! -d "$dir" ]; then
+    local looked_up
+    looked_up=$(jq -r --arg t "$dir" '(if type == "array" then . else [] end) | [.[] | select(.name == $t)][0] // empty' "$REGISTRY_PATH")
+    if [ -n "$looked_up" ]; then
+      dir=$(expand_home_path "$(printf '%s' "$looked_up" | jq -r '.path')")
+      [ -n "$name" ] || name=$(printf '%s' "$looked_up" | jq -r '.session_label // .name')
+      [ -n "$agent" ] || agent=$(printf '%s' "$looked_up" | jq -r '.agent // "claude"')
+      existing_wt=$(printf '%s' "$looked_up" | jq -r '.worktree // empty')
+      existing_br=$(printf '%s' "$looked_up" | jq -r '.branch // empty')
+    else
+      die "project or directory not found: $dir"
+    fi
+  fi
+
+  [ -d "$dir" ] || die "directory not found: $dir"
+  local root
+  root=$(cd -- "$dir" && resolve_project_root "$PWD")
+  if [ -z "$name" ]; then
+    name=$(basename "$root")
+  fi
+  validate_project_name "$name"
+  if [ -z "$existing_wt" ]; then
+    existing_wt=$(jq -r --arg n "$name" '(if type == "array" then . else [] end) | [.[] | select(.name == $n)][0].worktree // empty' "$REGISTRY_PATH")
+    existing_br=$(jq -r --arg n "$name" '(if type == "array" then . else [] end) | [.[] | select(.name == $n)][0].branch // empty' "$REGISTRY_PATH")
+  fi
+  if [ -z "$agent" ]; then
+    local def_agent
+    def_agent=$(get_default_agent)
+    agent=$(jq -r --arg n "$name" --arg p "$root" --arg def "$def_agent" '
+      (if type == "array" then . else [] end)
+      | ([.[] | select(.name == $n)][0].agent) // ([.[] | select(.path == $p)][0].agent) // $def
+    ' "$REGISTRY_PATH")
+  fi
+  validate_agent "$agent"
+
+  local wt_path="$existing_wt" wt_branch="$existing_br"
+  if [ -n "$wt_path" ] && [ -d "$wt_path" ] && [ "$want_worktree" != "false" ]; then
+    [ -n "$wt_branch" ] || wt_branch=$(git -C "$wt_path" branch --show-current 2>/dev/null || true)
+  elif [ "$want_worktree" = "auto" ] && git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if repo_has_other_main_checkout_project "$root" "$name"; then
+      want_worktree="true"
+    fi
+  fi
+  if [ "$want_worktree" = "true" ]; then
+    local wt_info
+    wt_info=$(ensure_project_worktree "$root" "$name" "${branch:-$wt_branch}")
+    wt_path=$(printf '%s' "$wt_info" | cut -f1)
+    wt_branch=$(printf '%s' "$wt_info" | cut -f2)
+  fi
+
+  local now_ts saved_name
+  now_ts=$(date +%s)
+  saved_name=$(upsert_project_registry "$name" "$explicit_name" "$root" "$agent" "$now_ts" "$wt_path" "$wt_branch")
+  init_project_files "$saved_name"
+
+  local proj_dir="${PROJECTS_DATA_DIR}/${saved_name}"
+  local root_cwd="${wt_path:-$root}"
+  local starter_prompt=""
+  if [ "$agent" != "shell" ]; then
+    starter_prompt="You are the root coordinator for Rex Project '${saved_name}' (repo: ${root}, cwd: ${root_cwd}${wt_branch:+, branch: $wt_branch}). Read ${proj_dir}/PROJECT.md, ${proj_dir}/MEMORY.md, and ${proj_dir}/TASKS.md, and follow the rex-projects skill to coordinate child agents via rex-project. Briefly summarize the current project context and tasks, and wait for my instructions."
+  fi
+  local cmd_json
+  cmd_json=$(build_root_cmd_json "$agent" "$starter_prompt")
+
+  local existing_sid
+  existing_sid=$(rex session ls --json 2>/dev/null | jq -r --arg lbl "$saved_name" '[(.sessions // .)[] | select(.label == $lbl)][0].session_id // empty')
+  if [ -n "$existing_sid" ]; then
+    if [ "$no_switch" = "false" ]; then
+      switch_client_to_session "$existing_sid"
+    fi
+    if [ "$as_json" = "true" ]; then
+      jq -n --arg sid "$existing_sid" --arg name "$saved_name" --arg path "$root" --arg wt "$wt_path" --arg br "$wt_branch" --arg agent "$agent" \
+        '{ok: true, created: false, session_id: $sid, name: $name, path: $path, worktree: $wt, branch: $br, agent: $agent}'
+    else
+      printf 'Project %s already running (%s)\n' "$saved_name" "$existing_sid"
+    fi
+    return 0
+  fi
+
+  local create_payload created_res sid
+  create_payload=$(jq -n \
+    --arg label "$saved_name" \
+    --arg root "$root" \
+    --arg cwd "$root_cwd" \
+    --arg wt "$wt_path" \
+    --arg br "$wt_branch" \
+    --arg pdir "$proj_dir" \
+    --arg agent "$agent" \
+    --arg root_label "root ($agent)" \
+    --argjson cmd "$cmd_json" \
+    '{
+      label: $label,
+      initial_windows: [
+        {
+          window_label: "Root",
+          layout: {
+            split: {
+              direction: "horizontal",
+              ratio: 0.62,
+              before: {
+                block: {
+                  flavor: "com.superlogical.terminal.shell",
+                  label: $root_label,
+                  options: (
+                    {
+                      cwd: $cwd,
+                      env: (
+                        {
+                          REX_PROJECT_NAME: $label,
+                          REX_PROJECT_ROOT: $root,
+                          REX_PROJECT_DIR: $pdir,
+                          REX_AGENT_ROLE: "root",
+                          REX_AGENT_KIND: $agent
+                        }
+                        + (if $wt != "" then { REX_PROJECT_WORKTREE: $wt } else {} end)
+                        + (if $br != "" then { REX_PROJECT_BRANCH: $br } else {} end)
+                      ),
+                      exit: { on_completion: false }
+                    } + (if $cmd != null then { command: $cmd } else {} end)
+                  )
+                }
+              },
+              after: {
+                block: {
+                  flavor: "custom.projects.board",
+                  label: "agents",
+                  options: {
+                    view: "project",
+                    project_root: $root,
+                    project_name: $label
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }')
+
+  created_res=$(rex api call session.create "$create_payload")
+  sid=$(printf '%s' "$created_res" | jq -er '.session_id')
+
+  if [ "$no_switch" = "false" ]; then
+    switch_client_to_session "$sid"
+  fi
+
+  if [ "$as_json" = "true" ]; then
+    jq -n --arg sid "$sid" --arg name "$saved_name" --arg path "$root" --arg wt "$wt_path" --arg br "$wt_branch" --arg agent "$agent" \
+      '{ok: true, created: true, session_id: $sid, name: $name, path: $path, worktree: $wt, branch: $br, agent: $agent}'
+  else
+    printf 'Opened Rex Project %s (%s, root=%s%s)\n' "$saved_name" "$sid" "$agent" "$([ -n "$wt_branch" ] && printf ', branch=%s' "$wt_branch")"
+  fi
+}
+
+normalize_detected_agent() {
+  case "$1" in
+    antigravity|agy) printf 'agy' ;;
+    claude|codex|copilot|crush|gemini|opencode|pi|vibe|shell) printf '%s' "$1" ;;
+    *) printf '' ;;
+  esac
+}
+
+decode_file_url() {
+  local url="$1"
+  [ -n "$url" ] || return 0
+  case "$url" in
+    file://*)
+      local stripped="${url#file://}"
+      stripped="/${stripped#*/}"
+      printf '%b' "${stripped//%/\\x}"
+      ;;
+    *)
+      printf '%s' "$url"
+      ;;
+  esac
+}
+
+cmd_adopt() {
+  local dir="" agent="" name="" explicit_name="false" keep_name="false"
+  local open_board="true" as_json="false"
+  local sid="" bid_root="${REX_BLOCK:-}"
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --agent)     need_arg "$1" "$#"; agent="$2"; shift 2 ;;
+      --name)      need_arg "$1" "$#"; name="$2"; explicit_name="true"; shift 2 ;;
+      --keep-name) keep_name="true"; shift ;;
+      --session)   need_arg "$1" "$#"; sid="$2"; shift 2 ;;
+      --block)     need_arg "$1" "$#"; bid_root="$2"; shift 2 ;;
+      --no-board)  open_board="false"; shift ;;
+      --json)      as_json="true"; shift ;;
+      --)          shift; [ $# -gt 0 ] && { dir="$1"; shift; }; break ;;
+      -*)          die "unknown adopt option: $1" ;;
+      *)           dir="$1"; shift ;;
+    esac
+  done
+
+  if [ -n "$agent" ]; then
+    validate_agent "$agent"
+  fi
+  need_rex
+  ensure_registry
+
+  if [ -z "$sid" ]; then
+    sid=$(rex whoami --json 2>/dev/null | jq -er '.session_id') || die "could not determine current Rex session (pass --session ID)"
+  fi
+
+  # Only use bid_root if it actually belongs to the target session
+  if [ -n "$bid_root" ]; then
+    local in_target
+    in_target=$(rex block ls -s "$sid" --json 2>/dev/null | jq -r --arg bid "$bid_root" '[.blocks[] | select(.block_id == $bid)][0].block_id // empty' || true)
+    [ -n "$in_target" ] || bid_root=""
+  fi
+
+  if [ -z "$dir" ] && [ -n "$bid_root" ]; then
+    local pwd_url
+    pwd_url=$(rex block call -s "$sid" -b "$bid_root" pwd 2>/dev/null | jq -r '.pwd // empty' || true)
+    if [ -n "$pwd_url" ]; then
+      dir=$(decode_file_url "$pwd_url")
+    fi
+  fi
+  [ -n "$dir" ] || dir="$PWD"
+  dir=$(expand_home_path "$dir")
+  [ -d "$dir" ] || die "directory not found: $dir"
+
+  local root
+  root=$(cd -- "$dir" && resolve_project_root "$PWD")
+
+  if [ -z "$name" ]; then
+    if [ "$keep_name" = "true" ]; then
+      name=$(rex session ls --json 2>/dev/null | jq -r --arg sid "$sid" '[(.sessions // .)[] | select(.session_id == $sid)][0].label // empty')
+    fi
+    [ -n "$name" ] || name=$(basename "$root")
+  fi
+  validate_project_name "$name"
+
+  if [ -z "$agent" ]; then
+    if [ -n "$bid_root" ]; then
+      local raw_app detected
+      raw_app=$(rex block call -s "$sid" -b "$bid_root" program_status 2>/dev/null | jq -r '
+        [(.records // {}) | to_entries[]?.value | select(type == "object") | (.effective_app // .app // empty)][0] // empty
+      ' || true)
+      detected=$(normalize_detected_agent "$raw_app")
+      [ -n "$detected" ] && agent="$detected"
+    fi
+    if [ -z "$agent" ]; then
+      local def_agent
+      def_agent=$(get_default_agent)
+      agent=$(jq -r --arg n "$name" --arg p "$root" --arg def "$def_agent" '
+        (if type == "array" then . else [] end)
+        | ([.[] | select(.name == $n)][0].agent) // ([.[] | select(.path == $p)][0].agent) // $def
+      ' "$REGISTRY_PATH")
+    fi
+  fi
+  validate_agent "$agent"
+
+  local now_ts saved_name
+  now_ts=$(date +%s)
+  saved_name=$(upsert_project_registry "$name" "$explicit_name" "$root" "$agent" "$now_ts")
+  init_project_files "$saved_name"
+
+  # Align the live session label with the registered project name so Level 1 shows it as ACTIVE
+  rex api call session.set_label "$(jq -n --arg sid "$sid" --arg lbl "$saved_name" '{session_id: $sid, label: $lbl}')" >/dev/null
+
+  # Label the current shell pane as root (<agent>) so the board pins it at the top of 1:Agents
+  if [ -n "$bid_root" ]; then
+    local root_flavor
+    root_flavor=$(rex block ls -s "$sid" --json 2>/dev/null | jq -r --arg bid "$bid_root" '[.blocks[] | select(.block_id == $bid)][0].flavor // empty' || true)
+    if [ "$root_flavor" = "com.superlogical.terminal.shell" ]; then
+      rex api call session.set_block_label "$(jq -n --arg sid "$sid" --arg bid "$bid_root" --arg lbl "root ($agent)" '{session_id: $sid, block_id: $bid, label: $lbl}')" >/dev/null 2>&1 || true
+    fi
+  fi
+
+  local board_id=""
+  if [ "$open_board" = "true" ]; then
+    board_id=$(rex block ls -s "$sid" --json 2>/dev/null | jq -r '
+      ([.blocks[] | select(.flavor == "custom.projects.board" and .label != "Projects" and .label != "Projects Overlay")][0].block_id) // empty
+    ')
+    if [ -n "$board_id" ]; then
+      rex block call -s "$sid" -b "$board_id" set_view "$(jq -n --arg root "$root" --arg pname "$saved_name" '{view: "project", project_root: $root, project_name: $pname}')" >/dev/null 2>&1 || true
+    else
+      local created
+      if [ -n "$bid_root" ]; then
+        created=$(rex api call session.new_split "$(jq -n \
+          --arg sid "$sid" --arg anchor "$bid_root" --arg root "$root" --arg pname "$saved_name" \
+          '{
+            session_id: $sid,
+            anchor_id: $anchor,
+            direction: "horizontal",
+            side: "after",
+            ratio: 0.62,
+            focus: false,
+            layout: {
+              block: {
+                flavor: "custom.projects.board",
+                label: "agents",
+                options: { view: "project", project_root: $root, project_name: $pname }
+              }
+            }
+          }')")
+      else
+        created=$(rex api call session.new_window "$(jq -n \
+          --arg sid "$sid" --arg root "$root" --arg pname "$saved_name" \
+          '{
+            session_id: $sid,
+            window_label: "Agents",
+            focus: false,
+            layout: {
+              block: {
+                flavor: "custom.projects.board",
+                label: "agents",
+                options: { view: "project", project_root: $root, project_name: $pname }
+              }
+            }
+          }')")
+      fi
+      board_id=$(printf '%s' "$created" | jq -r '.block_ids[0] // empty')
+    fi
+  fi
+
+  if [ "$as_json" = "true" ]; then
+    jq -n --arg sid "$sid" --arg name "$saved_name" --arg path "$root" --arg agent "$agent" --arg board_id "$board_id" \
+      '{ok: true, adopted: true, session_id: $sid, name: $name, path: $path, agent: $agent, board_id: $board_id}'
+  else
+    printf 'Adopted session %s as Rex Project %s (%s, root=%s%s)\n' \
+      "$sid" "$saved_name" "$root" "$agent" "$([ -n "$board_id" ] && printf ', board=%s' "$board_id")"
+  fi
+}
+
+cmd_board() {
+  local placement="split"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --split) placement="split"; shift ;;
+      --tab)   placement="tab"; shift ;;
+      *)       die "unknown board option: $1" ;;
+    esac
+  done
+  need_rex
+  local root bid
+  root=$(resolve_project_root "$PWD")
+  if bid=$(find_board); then
+    local payload
+    payload=$(jq -n --arg root "$root" '{view: "project", project_root: $root}')
+    rex block call -b "$bid" set_view "$payload" >/dev/null 2>&1 || true
+    rex focus "$bid" >/dev/null 2>&1 || true
+    printf '%s\n' "$bid"
+    return 0
+  fi
+  local created opts_json
+  opts_json=$(jq -n --arg root "$root" '{view: "project", project_root: $root}')
+  if [ "$placement" = "split" ] && [ -n "${REX_BLOCK:-}" ]; then
+    created=$(rex block new -b "$REX_BLOCK" --split=right --ratio 38 --label agents --focus=true --options "$opts_json" --json custom.projects.board)
+  else
+    local sid payload
+    sid=$(rex whoami --json | jq -er '.session_id')
+    payload=$(jq -n --arg root "$root" '{window_label:"Agents",focus:true,layout:{block:{flavor:"custom.projects.board",label:"agents",options:{view:"project",project_root:$root}}}}')
+    created=$(rex api call -s "$sid" session.new_window "$payload")
+  fi
+  bid=$(printf '%s' "$created" | jq -er '.block_ids[0]')
+  printf '%s\n' "$bid"
+}
+
+cmd_spawn() {
+  local agent="" role="" cwd="$PWD" prompt="" prompt_file=""
+  local placement="" worktree="false" branch="" host=""
+  local notify="true" focus="false"
+  local parent_id="${REX_BLOCK:-}"
+  local extra_args=()
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --agent)       need_arg "$1" "$#"; agent="$2"; shift 2 ;;
+      --role)        need_arg "$1" "$#"; role="$2"; shift 2 ;;
+      --cwd)         need_arg "$1" "$#"; cwd="$2"; shift 2 ;;
+      --prompt)      need_arg "$1" "$#"; prompt="$2"; shift 2 ;;
+      --prompt-file) need_arg "$1" "$#"; prompt_file="$2"; shift 2 ;;
+      --worktree)    worktree="true"; shift ;;
+      --branch)      need_arg "$1" "$#"; branch="$2"; worktree="true"; shift 2 ;;
+      --host)        need_arg "$1" "$#"; host="$2"; shift 2 ;;
+      --notify)      notify="true"; shift ;;
+      --no-notify)   notify="false"; shift ;;
+      --tab)         placement="tab"; shift ;;
+      --agents-tab)  placement="agents_tab"; shift ;;
+      --split)       placement="split"; shift ;;
+      --focus)       focus="true"; shift ;;
+      --parent)      need_arg "$1" "$#"; parent_id="$2"; shift 2 ;;
+      --board)       need_arg "$1" "$#"; BOARD_OVERRIDE="$2"; shift 2 ;;
+      --)            shift; extra_args=("$@"); break ;;
+      -h|--help)     usage; exit 0 ;;
+      *)             die "unknown spawn option: $1" ;;
+    esac
+  done
+
+  [ -n "$placement" ] || placement=$(get_default_placement)
+  [ -n "$agent" ] || agent=$(get_default_agent)
+  validate_agent "$agent"
+
+  if [ -n "$prompt_file" ]; then
+    prompt_file=$(expand_home_path "$prompt_file")
+    [ -f "$prompt_file" ] || die "prompt file not found: $prompt_file"
+    local psize
+    psize=$(wc -c < "$prompt_file" | tr -d ' ')
+    [ "$psize" -le 262144 ] || die "prompt file exceeds 256 KB limit ($psize bytes)"
+    prompt=$(cat "$prompt_file")
+  fi
+
+  local extra_json="[]"
+  if [ "${#extra_args[@]}" -gt 0 ]; then
+    extra_json=$(printf '%s\0' "${extra_args[@]}" | jq -Rs 'split("\u0000")[:-1]')
+  fi
+
+  local bid payload
+  bid=$(ensure_board)
+  payload=$(jq -n \
+    --arg agent "$agent" \
+    --arg role "$role" \
+    --arg prompt "$prompt" \
+    --arg cwd "$cwd" \
+    --arg parent_id "$parent_id" \
+    --arg placement "$placement" \
+    --arg branch "$branch" \
+    --arg host "$host" \
+    --arg extra_args_json "$extra_json" \
+    --argjson worktree "$worktree" \
+    --argjson notify_parent "$notify" \
+    --argjson focus "$focus" \
+    '{
+      agent: $agent,
+      role: $role,
+      prompt: $prompt,
+      cwd: $cwd,
+      parent_id: $parent_id,
+      placement: $placement,
+      worktree: $worktree,
+      branch: $branch,
+      host: $host,
+      notify_parent: $notify_parent,
+      focus: $focus,
+      extra_args_json: $extra_args_json
+    }')
+
+  rex block call -b "$bid" spawn "$payload"
+}
+
+cmd_agents() {
+  local as_json="false"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json)  as_json="true"; shift ;;
+      --board) need_arg "$1" "$#"; BOARD_OVERRIDE="$2"; shift 2 ;;
+      *)       die "unknown agents option: $1" ;;
+    esac
+  done
+
+  local bid res
+  bid=$(ensure_board)
+  res=$(rex block call -b "$bid" list)
+  if [ "$as_json" = "true" ]; then
+    printf '%s\n' "$res"
+    return 0
+  fi
+
+  printf '%s' "$res" | jq -r '
+    if (.agents | length) == 0 then
+      "No active agents."
+    else
+      (["ID", "ROLE", "AGENT", "STATUS", "BRANCH", "PR", "SUMMARY"] | @tsv),
+      (.agents[] | [
+        (.block_id[-6:]),
+        (("  " * .depth) + .role),
+        (if .host != "" then (.agent + "@" + .host) else .agent end),
+        .status,
+        (if .branch != "" then .branch else "-" end),
+        (if .pr != null then ("#" + (.pr.number|tostring) + (if .pr.ci == "pass" then " ✓" elif .pr.ci == "fail" then " ✗" elif .pr.ci == "pending" then " …" else "" end)) else "-" end),
+        (if .summary != "" then .summary elif .msg != "" then .msg else "-" end)
+      ] | @tsv)
+    end
+  ' | column -t -s $'\t'
+}
+
+cmd_status() {
+  local target="" lines="40"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --lines) need_arg "$1" "$#"; lines="$2"; shift 2 ;;
+      --board) need_arg "$1" "$#"; BOARD_OVERRIDE="$2"; shift 2 ;;
+      --)      shift; [ $# -gt 0 ] && { target="$1"; shift; }; break ;;
+      -*)      die "unknown status option: $1" ;;
+      *)       target="$1"; shift ;;
+    esac
+  done
+  [ -n "$target" ] || die "status requires <id|role>"
+  validate_int "--lines" "$lines" 1 1000
+  local bid payload
+  bid=$(ensure_board)
+  payload=$(jq -n --arg block_id "$target" --argjson lines "$lines" '{block_id: $block_id, lines: $lines}')
+  rex block call -b "$bid" get "$payload"
+}
+
+cmd_capture() {
+  local target="" lines="60"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --lines) need_arg "$1" "$#"; lines="$2"; shift 2 ;;
+      --board) need_arg "$1" "$#"; BOARD_OVERRIDE="$2"; shift 2 ;;
+      --)      shift; [ $# -gt 0 ] && { target="$1"; shift; }; break ;;
+      -*)      die "unknown capture option: $1" ;;
+      *)       target="$1"; shift ;;
+    esac
+  done
+  [ -n "$target" ] || die "capture requires <id|role>"
+  validate_int "--lines" "$lines" 1 1000
+  local bid payload res
+  bid=$(ensure_board)
+  payload=$(jq -n --arg block_id "$target" --argjson lines "$lines" '{block_id: $block_id, lines: $lines}')
+  res=$(rex block call -b "$bid" get "$payload")
+  printf '%s\n' "$res" | jq -r '.tail // ""'
+}
+
+cmd_send() {
+  local target="" submit="true"
+  local msg_parts=()
+  while [ $# -gt 0 ]; do
+    if [ -n "$target" ]; then
+      msg_parts+=("$1")
+      shift
+      continue
+    fi
+    case "$1" in
+      --no-submit) submit="false"; shift ;;
+      --board)     need_arg "$1" "$#"; BOARD_OVERRIDE="$2"; shift 2 ;;
+      --)          shift; [ $# -gt 0 ] && { target="$1"; shift; }; msg_parts+=("$@"); break ;;
+      -*)          die "unknown send option: $1" ;;
+      *)           target="$1"; shift ;;
+    esac
+  done
+  [ -n "$target" ] || die "send requires <id|role> <message>"
+  [ "${#msg_parts[@]}" -gt 0 ] || die "send requires a non-empty message"
+  local text="${msg_parts[*]}"
+  [ -n "$text" ] || die "send requires a non-empty message"
+  local bid payload
+  bid=$(ensure_board)
+  payload=$(jq -n --arg block_id "$target" --arg text "$text" --argjson submit "$submit" '{block_id: $block_id, text: $text, submit: $submit}')
+  rex block call -b "$bid" send "$payload"
+}
+
+cmd_report() {
+  local status="" summary="" artifacts="" block_id="${REX_BLOCK:-}" notify="false"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --status)    need_arg "$1" "$#"; status="$2"; shift 2 ;;
+      --summary)   need_arg "$1" "$#"; summary="$2"; shift 2 ;;
+      --artifacts) need_arg "$1" "$#"; artifacts="$2"; shift 2 ;;
+      --block)     need_arg "$1" "$#"; block_id="$2"; shift 2 ;;
+      --notify)    notify="true"; shift ;;
+      --board)     need_arg "$1" "$#"; BOARD_OVERRIDE="$2"; shift 2 ;;
+      *)           die "unknown report option: $1" ;;
+    esac
+  done
+  [ -n "$status" ] || die "report requires --status <working|blocked|done|failed>"
+  [ -n "$summary" ] || die "report requires --summary <text>"
+  [ -n "$block_id" ] || die "report requires --block ID (or \$REX_BLOCK)"
+
+  local bid payload
+  bid=$(ensure_board)
+  payload=$(jq -n \
+    --arg block_id "$block_id" \
+    --arg status "$status" \
+    --arg summary "$summary" \
+    --arg artifacts "$artifacts" \
+    --argjson notify "$notify" \
+    '{block_id: $block_id, status: $status, summary: $summary, artifacts: $artifacts, notify: $notify}')
+  rex block call -b "$bid" report "$payload"
+}
+
+cmd_close() {
+  local target="" remove_wt="false" force="false"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --remove-worktree) remove_wt="true"; shift ;;
+      --force)           force="true"; shift ;;
+      --board)           need_arg "$1" "$#"; BOARD_OVERRIDE="$2"; shift 2 ;;
+      --)                shift; [ $# -gt 0 ] && { target="$1"; shift; }; break ;;
+      -*)                die "unknown close option: $1" ;;
+      *)                 target="$1"; shift ;;
+    esac
+  done
+  [ -n "$target" ] || die "close requires <id|role>"
+  local bid payload
+  bid=$(ensure_board)
+  payload=$(jq -n --arg block_id "$target" --argjson remove_worktree "$remove_wt" --argjson force "$force" '{block_id: $block_id, remove_worktree: $remove_worktree, force: $force}')
+  rex block call -b "$bid" close_agent "$payload"
+}
+
+cmd_prune() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --board) need_arg "$1" "$#"; BOARD_OVERRIDE="$2"; shift 2 ;;
+      *)       die "unknown prune option: $1" ;;
+    esac
+  done
+  local bid
+  bid=$(ensure_board)
+  rex block call -b "$bid" prune
+}
+
+cmd_wait() {
+  local wait_any="false" timeout="600" parent_id="${REX_BLOCK:-}"
+  local targets=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --any)     wait_any="true"; shift ;;
+      --timeout) need_arg "$1" "$#"; timeout="$2"; shift 2 ;;
+      --parent)  need_arg "$1" "$#"; parent_id="$2"; shift 2 ;;
+      --board)   need_arg "$1" "$#"; BOARD_OVERRIDE="$2"; shift 2 ;;
+      --)        shift; targets+=("$@"); break ;;
+      -*)        die "unknown wait option: $1" ;;
+      *)         targets+=("$1"); shift ;;
+    esac
+  done
+
+  validate_int "--timeout" "$timeout" 1 86400
+
+  local bid targets_json="[]"
+  bid=$(ensure_board)
+  if [ "${#targets[@]}" -gt 0 ]; then
+    targets_json=$(printf '%s\0' "${targets[@]}" | jq -Rs 'split("\u0000")[:-1]')
+  fi
+
+  local lua_script
+  lua_script=$(cat <<'LUA'
+local board_id = rex.args.board_id
+local parent_id = rex.args.parent_id or ""
+local wait_any = (rex.args.wait_any == true or rex.args.wait_any == "true")
+local timeout = tonumber(rex.args.timeout) or 600
+local raw_targets = rex.json.decode(rex.args.targets_json or "[]") or {}
+
+local terminal_states = { done = true, blocked = true, failed = true, closed = true }
+local board = rex.block(board_id)
+if not board then
+  print(rex.json.encode({ ok = false, error = "board not found: " .. tostring(board_id) }))
+  return
+end
+
+local function fetch_agents()
+  local res = board:list{}
+  return (res and res.agents) or {}
+end
+
+local function matches_target(a, tok)
+  return a.block_id == tok or a.role == tok or a.block_id:sub(-#tok) == tok
+end
+
+local function resolve_watched(agents)
+  local watched = {}
+  if #raw_targets > 0 then
+    for _, tok in ipairs(raw_targets) do
+      for _, a in ipairs(agents) do
+        if matches_target(a, tok) then
+          watched[a.block_id] = a
+        end
+      end
+    end
+  else
+    for _, a in ipairs(agents) do
+      if not a.virtual then
+        if parent_id ~= "" then
+          if a.parent_id == parent_id then watched[a.block_id] = a end
+        elseif a.parent_id and a.parent_id ~= "" then
+          watched[a.block_id] = a
+        end
+      end
+    end
+  end
+  return watched
+end
+
+local function check_ready()
+  local agents = fetch_agents()
+  local watched = resolve_watched(agents)
+  local total, ready_list = 0, {}
+  for _, a in pairs(watched) do
+    total = total + 1
+    if terminal_states[a.status] then
+      table.insert(ready_list, a)
+    end
+  end
+  if total == 0 then
+    return true, { ok = true, timed_out = false, matched = {}, note = "no matching children to wait for" }
+  end
+  if wait_any and #ready_list > 0 then
+    return true, { ok = true, timed_out = false, matched = ready_list }
+  end
+  if (not wait_any) and #ready_list == total then
+    return true, { ok = true, timed_out = false, matched = ready_list }
+  end
+  return false, nil
+end
+
+local done_now, out_now = check_ready()
+if done_now then
+  print(rex.json.encode(out_now, { indent = true }))
+  return
+end
+
+local result = nil
+local function finish(payload)
+  if result then return end
+  result = payload
+  print(rex.json.encode(result, { indent = true }))
+  rex.stop()
+end
+
+local function on_event()
+  if result then return end
+  local ok, out = check_ready()
+  if ok then
+    finish(out)
+  end
+end
+
+rex.on("custom.projects.agent_updated", on_event)
+rex.on("terminal.program_status_changed", on_event)
+rex.on("terminal.child_exited", on_event)
+rex.on("block_closed", on_event)
+
+rex.after(timeout, function()
+  if not result then
+    local agents = fetch_agents()
+    local watched = resolve_watched(agents)
+    local current = {}
+    for _, a in pairs(watched) do table.insert(current, a) end
+    finish({ ok = false, timed_out = true, agents = current })
+  end
+end)
+LUA
+)
+
+  local sid args_json
+  sid=$(rex block inspect "$bid" --json 2>/dev/null | jq -r '.session_id // empty')
+  if [ -z "$sid" ]; then
+    sid=$(rex whoami --json | jq -er '.session_id')
+  fi
+  args_json=$(jq -n \
+    --arg board_id "$bid" \
+    --arg parent_id "$parent_id" \
+    --arg targets_json "$targets_json" \
+    --argjson wait_any "$wait_any" \
+    --argjson timeout "$timeout" \
+    '{board_id: $board_id, parent_id: $parent_id, targets_json: $targets_json, wait_any: $wait_any, timeout: $timeout}')
+
+  rex do -s "$sid" -e "$lua_script" --args "$args_json"
+}
+
+if [ $# -eq 0 ]; then
+  cmd_hub
+  exit 0
+fi
+
+sub="$1"; shift
+case "$sub" in
+  --float|--tab|--split) cmd_hub "$sub" "$@" ;;
+  hub)        cmd_hub "$@" ;;
+  open)       cmd_open "$@" ;;
+  adopt)      cmd_adopt "$@" ;;
+  ls|list)    cmd_ls "$@" ;;
+  add)        cmd_add "$@" ;;
+  remove|rm)  cmd_remove "$@" ;;
+  board)      cmd_board "$@" ;;
+  agents)     cmd_agents "$@" ;;
+  spawn)      cmd_spawn "$@" ;;
+  status)     cmd_status "$@" ;;
+  capture)    cmd_capture "$@" ;;
+  send)       cmd_send "$@" ;;
+  report)     cmd_report "$@" ;;
+  wait)       cmd_wait "$@" ;;
+  close)      cmd_close "$@" ;;
+  prune)      cmd_prune "$@" ;;
+  -h|--help|help) usage ;;
+  *)          die "unknown subcommand: $sub (run 'rex-project --help')" ;;
+esac

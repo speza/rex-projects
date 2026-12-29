@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Rex Projects — Architecture</title>
+<style>
+  :root {
+    --bg: #f6f8fb;
+    --surface: #ffffff;
+    --surface-subtle: #f1f5f9;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --muted: #64748b;
+
+    --blue: #0284c7;
+    --blue-bg: #f0f9ff;
+    --blue-border: #bae6fd;
+
+    --emerald: #059669;
+    --emerald-bg: #ecfdf5;
+    --emerald-border: #a7f3d0;
+
+    --violet: #7c3aed;
+    --violet-bg: #f5f3ff;
+    --violet-border: #ddd6fe;
+
+    --amber: #d97706;
+    --amber-bg: #fffbeb;
+    --amber-border: #fde68a;
+
+    --rose: #e11d48;
+    --rose-bg: #fff1f2;
+    --rose-border: #fecdd3;
+
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.03);
+    --shadow-md: 0 10px 30px rgba(15, 23, 42, 0.06), 0 2px 6px rgba(15, 23, 42, 0.03);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background:
+      radial-gradient(900px 420px at 12% -5%, rgba(56, 189, 248, 0.10), transparent 60%),
+      radial-gradient(900px 420px at 88% -5%, rgba(167, 139, 250, 0.10), transparent 60%),
+      var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    line-height: 1.55;
+    padding: 36px 24px 72px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .wrap { max-width: 1180px; margin: 0 auto; }
+
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 20px;
+    margin-bottom: 24px;
+  }
+
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--blue);
+    background: var(--blue-bg);
+    border: 1px solid var(--blue-border);
+    padding: 4px 10px;
+    border-radius: 999px;
+    margin-bottom: 10px;
+  }
+
+  .eyebrow-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--blue); }
+
+  h1 {
+    font-size: 32px;
+    font-weight: 750;
+    letter-spacing: -0.03em;
+    color: var(--ink);
+    line-height: 1.15;
+  }
+
+  .subtitle { color: var(--muted); font-size: 14.5px; margin-top: 6px; }
+
+  .pill-row { display: flex; flex-wrap: wrap; gap: 8px; }
+
+  .pill {
+    font-size: 12px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--muted);
+    box-shadow: var(--shadow-sm);
+  }
+  .pill strong { color: var(--ink); font-weight: 600; }
+
+  .principle-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+
+  .principle {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 13px 16px;
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+  }
+
+  .p-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    font-size: 13px;
+    font-weight: 700;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
+  .principle strong { display: block; font-size: 13px; color: var(--ink); margin-bottom: 2px; }
+  .principle span { display: block; font-size: 12px; color: var(--muted); line-height: 1.4; }
+
+  .flow-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 8px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .flow-btn {
+    flex: 1 1 165px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--muted);
+    border-radius: 11px;
+    padding: 10px 13px;
+    cursor: pointer;
+    text-align: left;
+    transition: all 0.16s ease;
+    font-family: inherit;
+  }
+
+  .flow-btn:hover { background: var(--surface-subtle); color: var(--ink); }
+
+  .flow-btn.active {
+    background: var(--blue-bg);
+    border-color: var(--blue-border);
+    color: var(--ink);
+    box-shadow: 0 1px 2px rgba(2, 132, 199, 0.08);
+  }
+
+  .flow-btn .num {
+    display: inline-block;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--blue);
+    background: rgba(2, 132, 199, 0.10);
+    padding: 1px 6px;
+    border-radius: 5px;
+    margin-right: 6px;
+    vertical-align: 1px;
+  }
+
+  .flow-btn .title { font-size: 13px; font-weight: 650; display: block; color: var(--ink); }
+  .flow-btn .desc { font-size: 11.5px; color: var(--muted); display: block; margin-top: 3px; }
+
+  .flow-caption {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 3.5px solid var(--blue);
+    border-radius: 12px;
+    padding: 13px 18px;
+    margin-bottom: 18px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    font-size: 13.5px;
+    color: var(--ink-2);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .flow-caption code {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 12px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    padding: 6px 11px;
+    border-radius: 8px;
+    color: var(--blue);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .stage {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 20px;
+    box-shadow: var(--shadow-md);
+    overflow-x: auto;
+  }
+
+  svg { display: block; width: 100%; min-width: 960px; height: auto; }
+
+  .node { transition: opacity 0.24s ease, filter 0.24s ease; }
+  .node.dimmed { opacity: 0.26; }
+  .node.highlighted { filter: drop-shadow(0 6px 16px rgba(2, 132, 199, 0.16)); }
+
+  .edge { transition: opacity 0.24s ease, stroke-width 0.24s ease; }
+  .edge.dimmed { opacity: 0.14; }
+  .edge.highlighted { stroke-width: 2.6; opacity: 1; }
+
+  .dash-flow { stroke-dasharray: 6 5; animation: flow 1.9s linear infinite; }
+  @keyframes flow { from { stroke-dashoffset: 22; } to { stroke-dashoffset: 0; } }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+    gap: 16px;
+    margin-top: 22px;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 18px 20px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .card h3 {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ink);
+    margin-bottom: 12px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+
+  .kv {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    padding: 7px 0;
+    border-bottom: 1px solid #f1f5f9;
+    font-size: 12.5px;
+  }
+
+  .kv:last-child { border-bottom: none; padding-bottom: 0; }
+
+  .kv code {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    color: var(--blue);
+    background: var(--blue-bg);
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+
+  .kv span { color: var(--muted); text-align: right; }
+  .kv .left-label { color: var(--ink-2); text-align: left; }
+
+  .kbd {
+    display: inline-block;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 6px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 1px 0 var(--border-strong);
+    color: var(--ink);
+  }
+
+  footer { margin-top: 24px; text-align: center; font-size: 12px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <div class="eyebrow"><span class="eyebrow-dot"></span>Native Rex Architecture</div>
+      <h1>Rex Projects</h1>
+      <p class="subtitle">Floating overlay + pinned board, non-blocking root coordinator, worktree-isolated child tabs, and external plain Markdown state</p>
+    </div>
+    <div class="pill-row">
+      <div class="pill"><strong>Block:</strong> custom.projects.board</div>
+      <div class="pill"><strong>CLI:</strong> rex-project</div>
+      <div class="pill"><strong>Skill:</strong> rex-projects</div>
+    </div>
+  </header>
+
+  <div class="principle-strip">
+    <div class="principle">
+      <div class="p-icon" style="background: var(--violet-bg); color: var(--violet); border: 1px solid var(--violet-border);">↕</div>
+      <div>
+        <strong>One Zoomable Block</strong>
+        <span>Pops up as a floating overlay from anywhere (<code>rex-project</code>) or pins inside each session; zooms between All Projects and one project's Agents, Tasks, and Docs.</span>
+      </div>
+    </div>
+    <div class="principle">
+      <div class="p-icon" style="background: var(--emerald-bg); color: var(--emerald); border: 1px solid var(--emerald-border);">Md</div>
+      <div>
+        <strong>External Plain Markdown</strong>
+        <span>Each named project keeps <code>PROJECT.md</code>, <code>MEMORY.md</code>, and <code>TASKS.md</code> under <code>~/.local/share/rex-projects/&lt;name&gt;/</code>, outside git repos.</span>
+      </div>
+    </div>
+    <div class="principle">
+      <div class="p-icon" style="background: var(--blue-bg); color: var(--blue); border: 1px solid var(--blue-border);">⇄</div>
+      <div>
+        <strong>Non-Blocking Multi-CLI</strong>
+        <span>Root stays free so you can keep typing while child tabs run any CLI (Agy, Claude, Codex, Pi, OpenCode, etc.) in isolated worktrees or on remote Rex hosts.</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="flow-bar" role="tablist">
+    <button class="flow-btn active" data-step="all">
+      <span class="title"><span class="num">00</span>Full Overview</span>
+      <span class="desc">Overlay, root, child tabs, state &amp; PRs</span>
+    </button>
+    <button class="flow-btn" data-step="open">
+      <span class="title"><span class="num">01</span>Overlay &amp; Open</span>
+      <span class="desc">Level 1 switcher, open, and adopt</span>
+    </button>
+    <button class="flow-btn" data-step="delegate">
+      <span class="title"><span class="num">02</span>Non-Blocking Spawn</span>
+      <span class="desc">Worktree child tabs &amp; remote hosts</span>
+    </button>
+    <button class="flow-btn" data-step="wakeup">
+      <span class="title"><span class="num">03</span>Idle Wakeup</span>
+      <span class="desc">report, default --notify &amp; events</span>
+    </button>
+    <button class="flow-btn" data-step="github">
+      <span class="title"><span class="num">04</span>GitHub &amp; Auto-Fix</span>
+      <span class="desc">45s gh sync &amp; CI/conflict followup</span>
+    </button>
+  </div>
+
+  <div class="flow-caption" id="caption">
+    <div id="caption-text">Click any step above to trace how the floating overlay, non-blocking Root agent, dedicated child tabs, external Markdown state, and PR auto-followups connect.</div>
+    <code id="caption-cmd">rex-project</code>
+  </div>
+
+  <div class="stage">
+    <svg viewBox="0 0 1120 756" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Inter, sans-serif">
+      <defs>
+        <filter id="card-shadow" x="-5%" y="-5%" width="110%" height="115%">
+          <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#0f172a" flood-opacity="0.06" />
+        </filter>
+        <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#0284c7" />
+        </marker>
+        <marker id="arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669" />
+        </marker>
+        <marker id="arr-violet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#7c3aed" />
+        </marker>
+        <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706" />
+        </marker>
+        <marker id="arr-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="#e11d48" />
+        </marker>
+      </defs>
+
+      <rect x="0" y="0" width="1120" height="756" rx="14" fill="#fafbfd" />
+
+      <!-- LAYER 1: CLIENTS & LEVEL 1 ALL PROJECTS -->
+      <g class="node" data-tags="open github" filter="url(#card-shadow)">
+        <rect x="22" y="20" width="248" height="128" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4" />
+        <text x="40" y="46" fill="#64748b" font-size="10.5" font-weight="700" letter-spacing="0.08em">CONNECTED REX APPS</text>
+        <text x="40" y="72" fill="#0f172a" font-size="15.5" font-weight="700">Desktop + iPhone</text>
+        <text x="40" y="95" fill="#475569" font-size="12">• Toggle Projects floating overlay</text>
+        <text x="40" y="114" fill="#475569" font-size="12">• session.select (session + tab)</text>
+        <text x="40" y="133" fill="#475569" font-size="12">• rex open &lt;pr_url&gt; on device</text>
+      </g>
+
+      <g class="node" data-tags="open" filter="url(#card-shadow)">
+        <rect x="316" y="20" width="490" height="128" rx="14" fill="#ffffff" stroke="#38bdf8" stroke-width="1.8" />
+        <rect x="316" y="20" width="490" height="40" rx="14" fill="#f0f9ff" />
+        <rect x="316" y="46" width="490" height="14" fill="#f0f9ff" />
+        <line x1="316" y1="60" x2="806" y2="60" stroke="#bae6fd" stroke-width="1" />
+
+        <rect x="332" y="30" width="152" height="21" rx="6" fill="#ffffff" stroke="#bae6fd" />
+        <text x="342" y="44" fill="#0284c7" font-size="11" font-weight="700">custom.projects.board</text>
+        <text x="496" y="45" fill="#0f172a" font-size="13.8" font-weight="700">Level 1: All Projects (Overlay / Tab)</text>
+
+        <text x="334" y="81" fill="#334155" font-size="12.5">Left: Projects sorted with ▲ blocked first, ● active / ○ stopped, T:tasks</text>
+        <text x="334" y="101" fill="#334155" font-size="12.5">Right: Tab / 1-3 live preview of PROJECT.md, MEMORY.md, and TASKS.md</text>
+        <text x="334" y="122" fill="#0284c7" font-size="11.3" font-weight="600" font-family="ui-monospace, Menlo, monospace">Enter:jump  l:peek  T:tab  q/Esc:close  o:Viewer  e:$EDITOR  a:add</text>
+        <text x="334" y="139" fill="#64748b" font-size="11">Cross-session polling runs only at Level 1 (every 10s, capped at 10 active sessions)</text>
+      </g>
+
+      <g class="node" data-tags="open" filter="url(#card-shadow)">
+        <rect x="852" y="20" width="246" height="128" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4" />
+        <text x="870" y="46" fill="#64748b" font-size="10.5" font-weight="700" letter-spacing="0.08em">REGISTRY &amp; DEFAULTS</text>
+        <text x="870" y="70" fill="#0f172a" font-size="12.8" font-weight="700" font-family="ui-monospace, Menlo, monospace">~/.config/rex/</text>
+        <text x="870" y="88" fill="#0284c7" font-size="13" font-weight="700" font-family="ui-monospace, Menlo, monospace">projects.json</text>
+        <text x="870" y="106" fill="#7c3aed" font-size="12.2" font-weight="700" font-family="ui-monospace, Menlo, monospace">rex-projects.json</text>
+        <text x="870" y="125" fill="#475569" font-size="11.2">keyed by name; worktree, branch,</text>
+        <text x="870" y="140" fill="#475569" font-size="11.2">default_agent, agent_args, pr_followup</text>
+      </g>
+
+      <path class="edge dash-flow" data-tags="open" d="M 316 84 L 278 84" stroke="#0284c7" stroke-width="2" fill="none" marker-end="url(#arr-blue)" />
+      <text x="282" y="73" fill="#0284c7" font-size="10.5" font-weight="700">jump</text>
+
+      <path class="edge" data-tags="open" d="M 852 84 L 814 84" stroke="#94a3b8" stroke-width="1.6" fill="none" marker-end="url(#arr-blue)" />
+
+      <path class="edge dash-flow" data-tags="open" d="M 560 148 L 560 194" stroke="#0284c7" stroke-width="2" fill="none" marker-end="url(#arr-blue)" marker-start="url(#arr-violet)" />
+      <rect x="392" y="158" width="336" height="23" rx="7" fill="#ffffff" stroke="#bae6fd" />
+      <text x="560" y="173" text-anchor="middle" fill="#0284c7" font-size="11" font-weight="600">rex-project open / adopt  |  l / Backspace: zoom</text>
+
+      <!-- LAYER 2: 1 NAMED PROJECT = 1 REX SESSION -->
+      <g class="node" data-tags="open delegate wakeup github">
+        <rect x="22" y="200" width="1076" height="342" rx="18" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1.8" stroke-dasharray="7 5" />
+        <rect x="40" y="212" width="366" height="26" rx="8" fill="#ecfdf5" stroke="#a7f3d0" />
+        <text x="53" y="229" fill="#059669" font-size="12" font-weight="700">REX SESSION:  &lt;project-name&gt;  (Multiple per Repo OK)</text>
+        <text x="422" y="229" fill="#64748b" font-size="12">Additional projects on the same repo auto-isolate in .rex-worktrees/project-&lt;name&gt;</text>
+      </g>
+
+      <g class="node" data-tags="open delegate wakeup github" filter="url(#card-shadow)">
+        <rect x="40" y="250" width="630" height="274" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.4" />
+        <text x="58" y="274" fill="#0f172a" font-size="13" font-weight="700">Tab 1: Root</text>
+        <text x="138" y="274" fill="#64748b" font-size="11.5">Horizontal split (62% / 38%)</text>
+      </g>
+
+      <g class="node" data-tags="open delegate wakeup">
+        <rect x="56" y="288" width="298" height="218" rx="12" fill="#f8fafc" stroke="#10b981" stroke-width="1.6" />
+        <rect x="70" y="301" width="166" height="20" rx="6" fill="#ecfdf5" stroke="#a7f3d0" />
+        <text x="79" y="315" fill="#059669" font-size="10.5" font-weight="700">ROOT (NON-BLOCKING)</text>
+        <text x="70" y="340" fill="#0f172a" font-size="14.5" font-weight="700">Any CLI Agent (62%)</text>
+        <text x="70" y="359" fill="#64748b" font-size="11.5">agy, claude, codex, pi, opencode, crush, vibe, shell</text>
+
+        <text x="70" y="384" fill="#334155" font-size="12">• Stays free so you can keep typing</text>
+        <text x="70" y="403" fill="#334155" font-size="12">• Owns PROJECT, MEMORY, TASKS.md</text>
+        <text x="70" y="422" fill="#334155" font-size="12">• Spawns children (--notify default on)</text>
+        <text x="70" y="441" fill="#334155" font-size="12">• Wakes automatically when idle</text>
+
+        <rect x="70" y="458" width="270" height="32" rx="8" fill="#ffffff" stroke="#e2e8f0" />
+        <text x="82" y="478" fill="#059669" font-size="11" font-weight="600" font-family="ui-monospace, Menlo, monospace">$REX_PROJECT_DIR  $REX_PROJECT_ROOT</text>
+      </g>
+
+      <g class="node" data-tags="open delegate wakeup github">
+        <rect x="372" y="288" width="282" height="218" rx="12" fill="#f8fafc" stroke="#8b5cf6" stroke-width="1.6" />
+        <rect x="386" y="301" width="152" height="20" rx="6" fill="#f5f3ff" stroke="#ddd6fe" />
+        <text x="394" y="315" fill="#7c3aed" font-size="10.5" font-weight="700">custom.projects.board</text>
+        <text x="386" y="340" fill="#0f172a" font-size="14.5" font-weight="700">Level 2: One Project (38%)</text>
+        <text x="386" y="359" fill="#64748b" font-size="11.5">‹ name   1:Agents  2:Tasks  3:Docs</text>
+
+        <text x="386" y="384" fill="#334155" font-size="12">• WAITING / WORKING / DONE groups</text>
+        <text x="386" y="403" fill="#334155" font-size="12">• Cyan • unread dot (clears on Enter)</text>
+        <text x="386" y="422" fill="#334155" font-size="12">• Enter jumps tab via session.select</text>
+        <text x="386" y="441" fill="#334155" font-size="12">• Safe worktree close (dirty guard)</text>
+
+        <rect x="386" y="458" width="254" height="32" rx="8" fill="#ffffff" stroke="#e2e8f0" />
+        <text x="394" y="478" fill="#7c3aed" font-size="10.6" font-weight="600" font-family="ui-monospace, Menlo, monospace">r:reply  v:diff  P:PR  O:open  1-3:tab</text>
+      </g>
+
+      <path class="edge dash-flow" data-tags="delegate wakeup" d="M 354 395 L 369 395" stroke="#7c3aed" stroke-width="2" fill="none" marker-end="url(#arr-violet)" marker-start="url(#arr-amber)" />
+
+      <g class="node" data-tags="delegate wakeup github" filter="url(#card-shadow)">
+        <rect x="708" y="250" width="372" height="274" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.4" />
+        <text x="724" y="274" fill="#0f172a" font-size="13" font-weight="700">Tab 2+: Dedicated Child Tabs</text>
+        <text x="904" y="274" fill="#64748b" font-size="11.5">1 tab per --role (default)</text>
+
+        <rect x="724" y="288" width="166" height="108" rx="10" fill="#f0f9ff" stroke="#7dd3fc" stroke-width="1.4" />
+        <text x="736" y="309" fill="#0284c7" font-size="11.5" font-weight="700">● auth-fix [agy]</text>
+        <text x="736" y="328" fill="#475569" font-size="11">worktree: auth-fix-12</text>
+        <text x="736" y="344" fill="#475569" font-size="11">branch: rex/auth-fix</text>
+        <text x="736" y="361" fill="#64748b" font-size="11">reads $REX_PROJECT_DIR</text>
+        <text x="736" y="382" fill="#7c3aed" font-size="11" font-weight="700" font-family="ui-monospace, Menlo, monospace">PR #42 CI✓</text>
+
+        <rect x="900" y="288" width="164" height="108" rx="10" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.4" />
+        <text x="912" y="309" fill="#059669" font-size="11.5" font-weight="700">•✓ api-tests [codex]</text>
+        <text x="912" y="328" fill="#475569" font-size="11">worktree: api-tests-88</text>
+        <text x="912" y="344" fill="#475569" font-size="11">branch: rex/api-tests</text>
+        <text x="912" y="361" fill="#475569" font-size="11">uses git &amp; gh directly</text>
+        <text x="912" y="382" fill="#059669" font-size="10.8" font-weight="700" font-family="ui-monospace, Menlo, monospace">report --status done</text>
+
+        <rect x="724" y="407" width="340" height="99" rx="10" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.4" />
+        <text x="736" y="428" fill="#b45309" font-size="11.5" font-weight="700">● bench-worker [pi@linux-box]</text>
+        <text x="954" y="428" fill="#d97706" font-size="10.5" font-weight="700">--host linux-box</text>
+        <text x="736" y="448" fill="#334155" font-size="11.5">Runs natively on a remote Rex host via rex.layout.block{ host }</text>
+        <text x="736" y="467" fill="#64748b" font-size="11.5">Or tile locally in one shared Agents tab with --agents-tab</text>
+        <text x="736" y="488" fill="#92400e" font-size="10.5" font-weight="600" font-family="ui-monospace, Menlo, monospace">$REX_AGENT_PARENT  $REX_PROJECTS_BOARD  $REX_PROJECT_DIR</text>
+      </g>
+
+      <path class="edge dash-flow" data-tags="delegate" d="M 654 358 L 704 358" stroke="#0284c7" stroke-width="2" fill="none" marker-end="url(#arr-blue)" />
+      <text x="661" y="347" fill="#0284c7" font-size="10.5" font-weight="700">spawn</text>
+
+      <path class="edge dash-flow" data-tags="wakeup" d="M 708 430 L 658 430" stroke="#d97706" stroke-width="2" fill="none" marker-end="url(#arr-amber)" />
+      <text x="660" y="419" fill="#d97706" font-size="10.5" font-weight="700">report</text>
+
+      <path class="edge dash-flow" data-tags="github" d="M 654 472 L 704 472" stroke="#e11d48" stroke-width="2" fill="none" marker-end="url(#arr-rose)" />
+      <text x="656" y="462" fill="#e11d48" font-size="9.8" font-weight="700">CI fix</text>
+
+      <!-- LAYER 3: EXTERNAL MARKDOWN STATE, EVENT BUS, GITHUB AUTO-FOLLOWUP -->
+      <g class="node" data-tags="open delegate wakeup" filter="url(#card-shadow)">
+        <rect x="22" y="586" width="340" height="150" rx="14" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.6" />
+        <rect x="22" y="586" width="340" height="34" rx="14" fill="#ecfdf5" />
+        <rect x="22" y="606" width="340" height="14" fill="#ecfdf5" />
+        <line x1="22" y1="620" x2="362" y2="620" stroke="#a7f3d0" stroke-width="1" />
+        <text x="40" y="607" fill="#059669" font-size="10.5" font-weight="700" letter-spacing="0.08em">EXTERNAL MARKDOWN STATE (PER PROJECT)</text>
+
+        <text x="40" y="643" fill="#0f172a" font-size="12.2" font-weight="700" font-family="ui-monospace, Menlo, monospace">~/.local/share/rex-projects/&lt;name&gt;/</text>
+        <text x="40" y="665" fill="#334155" font-size="12">• <tspan font-weight="700" fill="#0f172a">PROJECT.md</tspan>: goal, scope, test cmds</text>
+        <text x="40" y="684" fill="#334155" font-size="12">• <tspan font-weight="700" fill="#0f172a">MEMORY.md</tspan>: curated project learnings</text>
+        <text x="40" y="703" fill="#334155" font-size="12">• <tspan font-weight="700" fill="#0f172a">TASKS.md</tspan>: loose Markdown checkboxes</text>
+        <text x="40" y="722" fill="#64748b" font-size="11">Outside git repos; survives git clean &amp; worktrees</text>
+      </g>
+
+      <g class="node" data-tags="delegate wakeup" filter="url(#card-shadow)">
+        <rect x="390" y="586" width="340" height="150" rx="14" fill="#ffffff" stroke="#fcd34d" stroke-width="1.6" />
+        <rect x="390" y="586" width="340" height="34" rx="14" fill="#fffbeb" />
+        <rect x="390" y="606" width="340" height="14" fill="#fffbeb" />
+        <line x1="390" y1="620" x2="730" y2="620" stroke="#fde68a" stroke-width="1" />
+        <text x="408" y="607" fill="#d97706" font-size="10.5" font-weight="700" letter-spacing="0.08em">IDLE-AWARE WAKEUP &amp; EVENT BUS</text>
+
+        <text x="408" y="643" fill="#0f172a" font-size="13.5" font-weight="700">Default --notify Push + Event Wait</text>
+        <text x="408" y="665" fill="#334155" font-size="11.5" font-family="ui-monospace, Menlo, monospace">• custom.projects.agent_updated</text>
+        <text x="408" y="684" fill="#334155" font-size="11.5" font-family="ui-monospace, Menlo, monospace">• terminal.program_status_changed</text>
+        <text x="408" y="703" fill="#334155" font-size="11.5" font-family="ui-monospace, Menlo, monospace">• pending_notify queue flushed on idle</text>
+        <text x="408" y="722" fill="#64748b" font-size="11">Prompts root to update TASKS.md &amp; MEMORY.md</text>
+      </g>
+
+      <g class="node" data-tags="github" filter="url(#card-shadow)">
+        <rect x="758" y="586" width="340" height="150" rx="14" fill="#ffffff" stroke="#fda4af" stroke-width="1.6" />
+        <rect x="758" y="586" width="340" height="34" rx="14" fill="#fff1f2" />
+        <rect x="758" y="606" width="340" height="14" fill="#fff1f2" />
+        <line x1="758" y1="620" x2="1098" y2="620" stroke="#fecdd3" stroke-width="1" />
+        <text x="776" y="607" fill="#e11d48" font-size="10.5" font-weight="700" letter-spacing="0.08em">GITHUB SYNC &amp; CI AUTO-FOLLOWUP</text>
+
+        <text x="776" y="643" fill="#0f172a" font-size="13.5" font-weight="700">1 Batched gh Call / 45s per Active Repo</text>
+        <text x="776" y="665" fill="#e11d48" font-size="11" font-weight="600" font-family="ui-monospace, Menlo, monospace">gh pr list --state open --json ...</text>
+        <text x="776" y="685" fill="#334155" font-size="12">• Wakes child on CI fail / conflict (max 5x)</text>
+        <text x="776" y="704" fill="#334155" font-size="12">• Neutral pointer only (no raw comment text)</text>
+        <text x="776" y="722" fill="#64748b" font-size="11">After 5x flips to ▲ blocked; Board P (PR) / O (open)</text>
+      </g>
+
+      <path class="edge dash-flow" data-tags="open delegate" d="M 192 506 L 192 582" stroke="#059669" stroke-width="1.8" fill="none" marker-end="url(#arr-emerald)" marker-start="url(#arr-emerald)" />
+      <path class="edge dash-flow" data-tags="wakeup" d="M 512 506 L 512 582" stroke="#d97706" stroke-width="1.8" fill="none" marker-end="url(#arr-amber)" marker-start="url(#arr-amber)" />
+      <path class="edge dash-flow" data-tags="github" d="M 596 506 L 596 558 L 916 558 L 916 582" stroke="#e11d48" stroke-width="1.8" fill="none" marker-end="url(#arr-rose)" marker-start="url(#arr-rose)" />
+    </svg>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h3><span class="dot" style="background: var(--blue);"></span>Minimal Rex-Native CLI</h3>
+      <div class="kv"><code>rex-project [--tab]</code><span>Toggle floating overlay (or open tab)</span></div>
+      <div class="kv"><code>rex-project open [DIR]</code><span>Launch or switch project session</span></div>
+      <div class="kv"><code>rex-project adopt [DIR]</code><span>Adopt ongoing Rex session live</span></div>
+      <div class="kv"><code>rex-project spawn --worktree</code><span>Dedicated child tab (--notify default on)</span></div>
+      <div class="kv"><code>rex-project report --status ...</code><span>Report &amp; wake idle parent</span></div>
+      <div class="kv"><code>rex-project close --remove-worktree</code><span>Safe close (dirty check; --force)</span></div>
+    </div>
+
+    <div class="card">
+      <h3><span class="dot" style="background: var(--violet);"></span>Unified Block Hotkeys</h3>
+      <div class="kv"><span class="left-label"><span class="kbd">Enter</span> / <span class="kbd">l</span> / <span class="kbd">T</span> at Level 1</span><span>Jump session / peek L2 / pop to tab</span></div>
+      <div class="kv"><span class="left-label"><span class="kbd">q</span> / <span class="kbd">Esc</span> at Level 1</span><span>Dismiss floating overlay</span></div>
+      <div class="kv"><span class="left-label"><span class="kbd">Backspace</span> / <span class="kbd">Esc</span> at Level 2</span><span>Zoom out to Level 1 (All Projects)</span></div>
+      <div class="kv"><span class="left-label"><span class="kbd">Tab</span> / <span class="kbd">1</span> <span class="kbd">2</span> <span class="kbd">3</span></span><span>L1: docs preview, L2: Agents/Tasks/Docs</span></div>
+      <div class="kv"><span class="left-label"><span class="kbd">Enter</span> / <span class="kbd">r</span> / <span class="kbd">v</span> in Agents</span><span>Switch tab / reply / Git diff</span></div>
+      <div class="kv"><span class="left-label"><span class="kbd">P</span> / <span class="kbd">O</span> / <span class="kbd">p</span> in Agents</span><span>Create PR / open PR / prune closed</span></div>
+    </div>
+
+    <div class="card">
+      <h3><span class="dot" style="background: var(--emerald);"></span>Files &amp; Config</h3>
+      <div class="kv"><code>~/.config/rex/projects/*.lua</code><span>Unified block (init, util, registry, github)</span></div>
+      <div class="kv"><code>~/.config/rex/gitview/init.lua</code><span>Optional Git Status and Diff block</span></div>
+      <div class="kv"><code>~/.config/rex/projects.json</code><span>Registered named projects</span></div>
+      <div class="kv"><code>~/.config/rex/rex-projects.json</code><span>default_agent, agent_args, pr_followup</span></div>
+      <div class="kv"><code>~/.local/share/rex-projects/&lt;name&gt;/</code><span>PROJECT.md, MEMORY.md, TASKS.md</span></div>
+      <div class="kv"><code>~/.local/bin/rex-project</code><span>CLI (+ ~/.agents/skills/rex-projects/)</span></div>
+    </div>
+  </div>
+
+  <footer><code>rex-projects</code> — Native Rex 1.1 Lua Plugins</footer>
+</div>
+
+<script>
+  const STEPS = {
+    all: {
+      text: "Full system view: one zoomable block (custom.projects.board) pops up as a floating overlay or pins inside each project session, pairing a non-blocking Root agent with dedicated worktree child tabs, external Markdown state, and PR CI/conflict auto-followups.",
+      cmd: "rex-project"
+    },
+    open: {
+      text: "1. Run rex-project (or Command Palette Toggle Projects): floats Level 1 with ▲ blocked projects on top. Press Enter to launch or jump to a project session, T to pop out to a tab, or run rex-project adopt to convert an ongoing session without restarting.",
+      cmd: "rex-project open ~/code/my-app --name my-feature"
+    },
+    delegate: {
+      text: "2. Root spawns children across any CLI (agy, claude, codex, pi, opencode, etc.) in dedicated tabs named after --role, isolated in .rex-worktrees/ or on a remote --host. Root stays free so you can keep typing while children run.",
+      cmd: "rex-project spawn --role auth-fix --worktree --prompt \"...\""
+    },
+    wakeup: {
+      text: "3. Children report via rex-project report. With --notify on by default, the board pushes completion and blocker updates straight into the parent pane when idle (queuing while mid-turn), sets the cyan • unread dot, and emits custom.projects.agent_updated.",
+      cmd: "rex-project report --status done --summary \"...\""
+    },
+    github: {
+      text: "4. Every 45s at Level 2, one batched `gh pr list --json` per active repo updates PR/CI badges and wakes the owning live child pane on CI failure or merge conflicts (capped at 5x, never pasting raw comment text; disable with pr_followup: false).",
+      cmd: "gh pr create --fill"
+    }
+  };
+
+  const buttons = document.querySelectorAll('.flow-btn');
+  const nodes = document.querySelectorAll('.node');
+  const edges = document.querySelectorAll('.edge');
+  const capText = document.getElementById('caption-text');
+  const capCmd = document.getElementById('caption-cmd');
+
+  function setStep(step) {
+    buttons.forEach(b => b.classList.toggle('active', b.dataset.step === step));
+    capText.textContent = STEPS[step].text;
+    capCmd.textContent = STEPS[step].cmd;
+
+    if (step === 'all') {
+      nodes.forEach(n => { n.classList.remove('dimmed', 'highlighted'); });
+      edges.forEach(e => { e.classList.remove('dimmed', 'highlighted'); });
+      return;
+    }
+
+    nodes.forEach(n => {
+      const tags = (n.dataset.tags || '').split(' ');
+      const match = tags.includes(step);
+      n.classList.toggle('dimmed', !match);
+      n.classList.toggle('highlighted', match);
+    });
+
+    edges.forEach(e => {
+      const tags = (e.dataset.tags || '').split(' ');
+      const match = tags.includes(step);
+      e.classList.toggle('dimmed', !match);
+      e.classList.toggle('highlighted', match);
+    });
+  }
+
+  buttons.forEach(b => b.addEventListener('click', () => setStep(b.dataset.step)));
+</script>
+</body>
+</html>
