@@ -1729,7 +1729,7 @@ function Board.keys:v()
   local a = selected_agent(self)
   if not a then return end
   if a.host and a.host ~= "" then
-    self.cache.flash = "Local gitview cannot inspect remote host @" .. a.host
+    self.cache.flash = "Local diff cannot inspect remote host @" .. a.host
     return
   end
   local target_dir = (a.worktree and a.worktree ~= "" and a.worktree) or a.cwd
@@ -1740,10 +1740,17 @@ function Board.keys:v()
   local sid = a.session_id or board_session_id(self)
   local res, err = rex.session.new_split{
     session_id = sid, anchor_id = self.id, direction = "vertical", side = "after", ratio = 0.5, focus = true,
-    layout = rex.layout.block{ flavor = "custom.git.status", label = "diff:" .. (a.role or U.short_id(a.id)), options = { path = target_dir } },
+    layout = rex.layout.block{
+      flavor = "com.superlogical.terminal.shell",
+      label = "diff:" .. (a.role or U.short_id(a.id)),
+      options = {
+        cwd = target_dir,
+        command = U.diff_command(),
+        exit = { on_completion = true },
+      },
+    },
   }
   if res then self.cache.flash = "Opened diff for " .. (a.role or U.short_id(a.id))
-  elseif tostring(err):find("not_found", 1, true) then self.cache.flash = "gitview plugin not installed"
   else self.cache.flash = "Diff failed: " .. tostring(err) end
 end
 

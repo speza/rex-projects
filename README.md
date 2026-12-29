@@ -29,7 +29,6 @@ An interactive architecture diagram is included in [docs/architecture.html](docs
 ## What is included
 
 - `plugins/projects/`: the unified Projects block (`custom.projects.board`), split into `init.lua`, `util.lua`, `registry.lua`, and `github.lua`. It handles level 1 (all registered projects) and level 2 (agents tree, live terminal previews, pull request badges, `TASKS.md`, and `PROJECT.md` / `MEMORY.md`).
-- `plugins/gitview/init.lua`: an optional Git Status and Diff block (`custom.git.status`) that opens when you press `v` on a local child agent.
 - `bin/rex-project` and `skills/rex-projects/SKILL.md`: the CLI installed to `~/.local/bin/rex-project` and the skill instructions that teach root and child agents how to coordinate.
 
 ## Requirements
@@ -52,7 +51,6 @@ cd rex-projects
 The install script accepts the following options:
 
 - `--symlink`: link directly to your clone instead of copying, which is convenient if you edit the plugins locally.
-- `--without-gitview`: skip the bundled Git Status and Diff block.
 - `--no-init-lua`: install the files without modifying `~/.config/rex/init.lua`.
 - `--no-reload`: skip running `rex config check` and `rex config reload`.
 - `--force`: overwrite pre-existing files that were not installed by `rex-projects`.
@@ -127,7 +125,7 @@ All shortcuts work inside the single `custom.projects.board` block. Press `Backs
   - `Tab`, `1`, `2`, and `3`: switch between `1:Agents`, `2:Tasks`, and `3:Docs`.
 - Agents tab (`1:Agents`)
   - `j` and `k`: select an agent in the tree.
-  - `Enter` and `v`: focus the selected agent pane, or open Git Status and Diff on a local worktree.
+  - `Enter` and `v`: focus the selected agent pane, or open `git diff` on a local worktree (customizable via `diff_command` in `~/.config/rex/rex-projects.json`).
   - `r` and `n`: reply directly to the selected agent, or spawn a new agent from the board.
   - `P` and `O`: push the branch and create a pull request with `gh`, or open the pull request with `rex open`.
   - `x` and `p`: send Ctrl-C or close the selected agent pane, or prune finished and closed agents.

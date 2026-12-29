@@ -45,13 +45,7 @@ local function find_rex_project_bin()
   return "rex-project"
 end
 
-local cfg_dir = rex_config_dir()
-local has_gitview = file_exists(cfg_dir .. "/gitview/init.lua")
-
 rex.plugin { name = "projects", module = "projects" }
-if has_gitview then
-  rex.plugin { name = "gitview", module = "gitview" }
-end
 
 rex.action({
   name = "toggle_projects",
@@ -170,28 +164,3 @@ rex.action({
     end
   end,
 })
-
-if has_gitview then
-  rex.action({
-    name = "open_git_status",
-    title = "Open Git Status & Diff",
-    category = "Git",
-    keywords = "git status diff changes repo gitview",
-    run = function(ctx)
-      local dir = focused_pwd(ctx)
-      rex.session.new_split({
-        session_id = ctx and ctx.session_id or nil,
-        anchor_id = ctx and ctx.block_id or nil,
-        direction = "vertical",
-        side = "after",
-        ratio = 0.55,
-        focus = true,
-        layout = rex.layout.block({
-          flavor = "custom.git.status",
-          label = "git",
-          options = { path = dir },
-        }),
-      })
-    end,
-  })
-end

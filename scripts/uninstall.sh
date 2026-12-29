@@ -35,7 +35,6 @@ else
   remove_if_managed "$REX_CONFIG_DIR/projects/util.lua"
   remove_if_managed "$REX_CONFIG_DIR/projects/registry.lua"
   remove_if_managed "$REX_CONFIG_DIR/projects/github.lua"
-  remove_if_managed "$REX_CONFIG_DIR/gitview/init.lua"
   remove_if_managed "$REX_CONFIG_DIR/rex-projects-init.lua"
   remove_if_managed "$BIN_DIR/rex-project"
   rm -f "$AGENTS_SKILL_DIR/SKILL.md"
@@ -43,7 +42,6 @@ else
 fi
 
 rmdir "$REX_CONFIG_DIR/projects" 2>/dev/null || true
-rmdir "$REX_CONFIG_DIR/gitview" 2>/dev/null || true
 rmdir "$AGENTS_SKILL_DIR" 2>/dev/null || true
 rmdir "$CLAUDE_SKILL_DIR" 2>/dev/null || true
 

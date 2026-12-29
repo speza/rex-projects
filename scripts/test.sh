@@ -16,19 +16,19 @@ bash -n "$REPO_DIR/scripts/uninstall.sh"
 bash -n "$REPO_DIR/scripts/test.sh"
 pass "shell syntax check"
 
-# 2. Install / idempotency / symlink preservation / --without-gitview / uninstall safety
+# 2. Install / idempotency / symlink preservation / uninstall safety
 FAKE_HOME="$TMP_ROOT/home1"
 DOTFILES="$TMP_ROOT/dotfiles"
-mkdir -p "$FAKE_HOME/.config/rex/gitview" "$FAKE_HOME/.claude" "$DOTFILES"
+mkdir -p "$FAKE_HOME/.config/rex/custom_plugin" "$FAKE_HOME/.claude" "$DOTFILES"
 printf '%s\n' '-- existing user config' > "$DOTFILES/init.lua"
 ln -s "$DOTFILES/init.lua" "$FAKE_HOME/.config/rex/init.lua"
-printf '%s\n' '-- user custom gitview' > "$FAKE_HOME/.config/rex/gitview/init.lua"
+printf '%s\n' '-- user custom plugin' > "$FAKE_HOME/.config/rex/custom_plugin/init.lua"
 
-# Installing with --without-gitview must keep user's custom gitview and install all 4 projects Lua modules
+# Installing must preserve user plugins and install all 4 projects Lua modules
 HOME="$FAKE_HOME" XDG_CONFIG_HOME="$FAKE_HOME/.config" \
-  "$REPO_DIR/scripts/install.sh" --without-gitview --no-reload >/dev/null
+  "$REPO_DIR/scripts/install.sh" --no-reload >/dev/null
 [ -L "$FAKE_HOME/.config/rex/init.lua" ] || fail "install broke init.lua symlink"
-grep -Fq -- "user custom gitview" "$FAKE_HOME/.config/rex/gitview/init.lua" || fail "install touched user gitview"
+grep -Fq -- "user custom plugin" "$FAKE_HOME/.config/rex/custom_plugin/init.lua" || fail "install touched user plugin"
 for mod in init.lua util.lua registry.lua github.lua; do
   [ -f "$FAKE_HOME/.config/rex/projects/$mod" ] || fail "missing installed projects/$mod"
 done
@@ -38,14 +38,14 @@ done
 
 # Double install must be idempotent (single marker block, no duplicate lines)
 HOME="$FAKE_HOME" XDG_CONFIG_HOME="$FAKE_HOME/.config" \
-  "$REPO_DIR/scripts/install.sh" --without-gitview --no-reload >/dev/null
+  "$REPO_DIR/scripts/install.sh" --no-reload >/dev/null
 [ "$(grep -Fc -- '-- >>> rex-projects >>>' "$FAKE_HOME/.config/rex/init.lua")" -eq 1 ] || fail "duplicate marker block on reinstall"
 
-# Uninstall must keep user's custom gitview, preserve init.lua symlink, and restore original content
+# Uninstall must keep user's custom plugin, preserve init.lua symlink, and restore original content
 HOME="$FAKE_HOME" XDG_CONFIG_HOME="$FAKE_HOME/.config" \
   "$REPO_DIR/scripts/uninstall.sh" >/dev/null
 [ -L "$FAKE_HOME/.config/rex/init.lua" ] || fail "uninstall broke init.lua symlink"
-grep -Fq -- "user custom gitview" "$FAKE_HOME/.config/rex/gitview/init.lua" || fail "uninstall deleted user custom gitview"
+grep -Fq -- "user custom plugin" "$FAKE_HOME/.config/rex/custom_plugin/init.lua" || fail "uninstall deleted user custom plugin"
 [ "$(cat "$FAKE_HOME/.config/rex/init.lua")" = "-- existing user config" ] || fail "init.lua not cleanly restored after uninstall"
 pass "install/uninstall symlink, manifest, and idempotency"
 
@@ -243,32 +243,32 @@ fi
 
 # 5c. install.sh refuses atomically without half-installing when a foreign plugin exists
 FAKE_HOME4="$TMP_ROOT/home4"
-mkdir -p "$FAKE_HOME4/.config/rex/gitview"
-printf '%s\n' '-- foreign gitview' > "$FAKE_HOME4/.config/rex/gitview/init.lua"
+mkdir -p "$FAKE_HOME4/.config/rex/projects"
+printf '%s\n' '-- foreign projects plugin' > "$FAKE_HOME4/.config/rex/projects/github.lua"
 if HOME="$FAKE_HOME4" XDG_CONFIG_HOME="$FAKE_HOME4/.config" \
   "$REPO_DIR/scripts/install.sh" --no-reload 2>/dev/null; then
-  fail "install.sh should refuse to overwrite foreign gitview"
+  fail "install.sh should refuse to overwrite foreign projects/github.lua"
 fi
 [ ! -e "$FAKE_HOME4/.config/rex/projects/init.lua" ] || fail "install.sh left half-installed projects plugin"
 
-# 5d. uninstall.sh fallback without manifest does not delete user's symlinked gitview
+# 5d. uninstall.sh fallback without manifest does not delete user's symlinked projects plugin
 FAKE_HOME5="$TMP_ROOT/home5"
-mkdir -p "$FAKE_HOME5/.config/rex/gitview" "$TMP_ROOT/user-dots"
-printf '%s\n' '-- my custom symlinked gitview' > "$TMP_ROOT/user-dots/gitview.lua"
-ln -s "$TMP_ROOT/user-dots/gitview.lua" "$FAKE_HOME5/.config/rex/gitview/init.lua"
+mkdir -p "$FAKE_HOME5/.config/rex/projects" "$TMP_ROOT/user-dots"
+printf '%s\n' '-- my custom symlinked plugin' > "$TMP_ROOT/user-dots/projects.lua"
+ln -s "$TMP_ROOT/user-dots/projects.lua" "$FAKE_HOME5/.config/rex/projects/init.lua"
 HOME="$FAKE_HOME5" XDG_CONFIG_HOME="$FAKE_HOME5/.config" \
   "$REPO_DIR/scripts/uninstall.sh" >/dev/null
-[ -L "$FAKE_HOME5/.config/rex/gitview/init.lua" ] || fail "uninstall fallback deleted user symlinked gitview"
+[ -L "$FAKE_HOME5/.config/rex/projects/init.lua" ] || fail "uninstall fallback deleted user symlinked plugin"
 
 # 5e. Upgrading from an older manifest cleans up obsolete managed files
 FAKE_HOME6="$TMP_ROOT/home6"
-mkdir -p "$FAKE_HOME6/.config/rex/agents" "$FAKE_HOME6/.local/bin"
-printf '%s\n' '-- legacy agents' > "$FAKE_HOME6/.config/rex/agents/init.lua"
+mkdir -p "$FAKE_HOME6/.config/rex/gitview" "$FAKE_HOME6/.local/bin"
+printf '%s\n' '-- legacy gitview' > "$FAKE_HOME6/.config/rex/gitview/init.lua"
 printf '%s\n' '#!/bin/sh' > "$FAKE_HOME6/.local/bin/rex-agent"
-printf '%s\n%s\n' "$FAKE_HOME6/.config/rex/agents/init.lua" "$FAKE_HOME6/.local/bin/rex-agent" > "$FAKE_HOME6/.config/rex/.rex-projects-manifest"
+printf '%s\n%s\n' "$FAKE_HOME6/.config/rex/gitview/init.lua" "$FAKE_HOME6/.local/bin/rex-agent" > "$FAKE_HOME6/.config/rex/.rex-projects-manifest"
 HOME="$FAKE_HOME6" XDG_CONFIG_HOME="$FAKE_HOME6/.config" \
-  "$REPO_DIR/scripts/install.sh" --without-gitview --no-reload >/dev/null
-[ ! -e "$FAKE_HOME6/.config/rex/agents/init.lua" ] || fail "upgrade did not clean legacy agents/init.lua"
+  "$REPO_DIR/scripts/install.sh" --no-reload >/dev/null
+[ ! -e "$FAKE_HOME6/.config/rex/gitview/init.lua" ] || fail "upgrade did not clean legacy gitview/init.lua"
 [ ! -e "$FAKE_HOME6/.local/bin/rex-agent" ] || fail "upgrade did not clean legacy rex-agent"
 pass "lock cleanup, atomic install pre-flight, fallback symlink safety, upgrade cleanup, and empty send"
 

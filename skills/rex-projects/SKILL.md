@@ -178,6 +178,6 @@ One block zooms between Level 1 (`All Projects`) and Level 2 (`One Project: Agen
 
 - `Backspace`, `Esc`, `h`, or `Left`: zoom out to Level 1 (`All Projects`)
 - `Tab`, `1`, `2`, `3`: switch between `1:Agents`, `2:Tasks`, and `3:Docs`
-- In `1:Agents`: `j`/`k` select, `Enter` focus pane, `r` reply, `v` Git Status & Diff, `P` create PR, `O` open PR, `n` spawn, `x` Ctrl+C/close, `p` prune, `f` refresh
+- In `1:Agents`: `j`/`k` select, `Enter` focus pane, `r` reply, `v` git diff, `P` create PR, `O` open PR, `n` spawn, `x` Ctrl+C/close, `p` prune, `f` refresh
 - In `2:Tasks`: `j`/`k` line cursor, `d` toggle `[x]`, `s` spawn for line, `a` add task, `o` viewer, `e` `$EDITOR`
 - In `3:Docs`: `m` toggle `PROJECT.md`/`MEMORY.md`, `d`/`u` scroll, `o` viewer, `e` `$EDITOR`

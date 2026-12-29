@@ -9,7 +9,6 @@ CLAUDE_SKILL_DIR="${HOME}/.claude/skills/rex-projects"
 MANIFEST_FILE="${REX_CONFIG_DIR}/.rex-projects-manifest"
 
 MODE="copy"
-WITH_GITVIEW="true"
 EDIT_INIT="true"
 DO_RELOAD="true"
 FORCE="false"
@@ -21,7 +20,6 @@ Usage: ./scripts/install.sh [options]
 Options:
   --symlink          Symlink files from this repository instead of copying
   --copy             Copy files into ~/.config/rex and ~/.local/bin (default)
-  --without-gitview  Skip installing the bundled Git Status & Diff plugin
   --no-init-lua      Do not add the loader block to ~/.config/rex/init.lua
   --no-reload        Do not run `rex config check && rex config reload`
   --force            Overwrite pre-existing files not installed by rex-projects
@@ -33,7 +31,6 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --symlink)         MODE="symlink"; shift ;;
     --copy)            MODE="copy"; shift ;;
-    --without-gitview) WITH_GITVIEW="false"; shift ;;
     --no-init-lua)     EDIT_INIT="false"; shift ;;
     --no-reload)       DO_RELOAD="false"; shift ;;
     --force)           FORCE="true"; shift ;;
@@ -94,10 +91,7 @@ plan_file "$REPO_DIR/plugins/projects/init.lua"     "$REX_CONFIG_DIR/projects/in
 plan_file "$REPO_DIR/plugins/projects/util.lua"     "$REX_CONFIG_DIR/projects/util.lua"
 plan_file "$REPO_DIR/plugins/projects/registry.lua" "$REX_CONFIG_DIR/projects/registry.lua"
 plan_file "$REPO_DIR/plugins/projects/github.lua"   "$REX_CONFIG_DIR/projects/github.lua"
-if [ "$WITH_GITVIEW" = "true" ]; then
-  plan_file "$REPO_DIR/plugins/gitview/init.lua" "$REX_CONFIG_DIR/gitview/init.lua"
-fi
-plan_file "$REPO_DIR/lua/rex-projects-init.lua"   "$REX_CONFIG_DIR/rex-projects-init.lua"
+plan_file "$REPO_DIR/lua/rex-projects-init.lua"     "$REX_CONFIG_DIR/rex-projects-init.lua"
 plan_file "$REPO_DIR/bin/rex-project"             "$BIN_DIR/rex-project"
 plan_file "$REPO_DIR/skills/rex-projects/SKILL.md" "$AGENTS_SKILL_DIR/SKILL.md"
 if [ -d "${HOME}/.claude" ]; then
@@ -133,15 +127,6 @@ if [ "${#OLD_MANIFEST_FILES[@]}" -gt 0 ]; then
       rmdir "$(dirname "$old_path")" 2>/dev/null || true
     fi
   done
-fi
-
-if [ "$WITH_GITVIEW" != "true" ]; then
-  if [ -e "$REX_CONFIG_DIR/gitview/init.lua" ] || [ -L "$REX_CONFIG_DIR/gitview/init.lua" ]; then
-    if is_owned_by_us "$REX_CONFIG_DIR/gitview/init.lua"; then
-      rm -f "$REX_CONFIG_DIR/gitview/init.lua"
-      rmdir "$REX_CONFIG_DIR/gitview" 2>/dev/null || true
-    fi
-  fi
 fi
 
 # Record manifest of files we own so uninstall.sh never deletes user-owned plugins
@@ -201,8 +186,8 @@ if [ "$EDIT_INIT" = "true" ]; then
   fi
 fi
 
-printf 'Installed rex-projects (%s mode, gitview=%s)\n' "$MODE" "$WITH_GITVIEW"
-printf '  Plugins: %s/{projects%s}\n' "$REX_CONFIG_DIR" "$([ "$WITH_GITVIEW" = "true" ] && printf ',gitview')"
+printf 'Installed rex-projects (%s mode)\n' "$MODE"
+printf '  Plugin:  %s/projects\n' "$REX_CONFIG_DIR"
 printf '  CLI:     %s/rex-project\n' "$BIN_DIR"
 printf '  Skill:   %s/SKILL.md\n' "$AGENTS_SKILL_DIR"
 

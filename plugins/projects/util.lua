@@ -156,6 +156,20 @@ function M.pr_followup_enabled()
   return true
 end
 
+function M.diff_command()
+  local cfg = M.load_user_config()
+  if type(cfg.diff_command) == "table" and #cfg.diff_command > 0 then
+    local out = {}
+    for _, v in ipairs(cfg.diff_command) do
+      if type(v) == "string" then table.insert(out, v) end
+    end
+    if #out > 0 then return out end
+  elseif type(cfg.diff_command) == "string" and cfg.diff_command ~= "" then
+    return { "sh", "-c", cfg.diff_command }
+  end
+  return { "sh", "-c", "git status -sb; echo; git diff --color=always | less -RFX" }
+end
+
 function M.default_agent_args(agent_name)
   local cfg = M.load_user_config()
   if type(cfg.agent_args) == "table" and type(cfg.agent_args[agent_name]) == "table" then
